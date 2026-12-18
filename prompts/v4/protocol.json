@@ -1,0 +1,4 @@
+{
+  "single_call": "Invoke exactly one of the available tools per message.",
+  "truncated": "Your response hit the {max_tokens}-token limit and was truncated. Please respond CONCISELY (summarize wide column lists compactly without dumping huge verbatim samples) and invoke your tool call cleanly within 3000 tokens."
+}

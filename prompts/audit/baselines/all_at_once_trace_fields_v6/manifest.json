@@ -1,0 +1,37 @@
+{
+  "name": "all_at_once_trace_fields_v6",
+  "method": "all_at_once",
+  "profile": "full",
+  "step_unit": "model_decision",
+  "tools": [
+    "read_material",
+    "read_artifact"
+  ],
+  "max_read_calls": 120,
+  "prompt_version": "v9",
+  "prompt_layout": "six_sections_v1",
+  "trace_guide": "trace_fields_v2",
+  "report_policy": "terminal_json_v2",
+  "allow_preface": true,
+  "tool_history_policy": "verbatim_content_v1",
+  "system_sha256": {
+    "zh": "a2f543ffaacc77381bd7cbca6db1e59c82fe0f173f81c1154fa104b832af1514",
+    "en": "49efc82bf3727a000377889bfb31cde3776bcf9dde024658f46a47153f666f3e"
+  },
+  "two_stage": {
+    "policy": "flat_events_v4",
+    "local_max_reads": 60,
+    "judge_max_reads": 60,
+    "system_sha256": {
+      "local": {
+        "zh": "cd2e6679a5c4da6505f47e50ac4373122b08ed4049ea37762e9008e082d9dd16",
+        "en": "cab8477e5b8cf7f9ccfa3eb48dfcefaa2084a2fa8066928f0f462b095a89e98e"
+      },
+      "judge": {
+        "zh": "2caa33fe30bdfe37d1def285de0221e77e6f0197f2cfdad8d324eceeca9361b9",
+        "en": "05fc50e90403d63f3755de94f6e4e526c9dc05c530ecba200c5cefd615dd0c88"
+      }
+    }
+  },
+  "prompt_prose_limit_chars": 1000
+}

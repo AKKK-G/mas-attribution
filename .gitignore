@@ -1,0 +1,41 @@
+# Local provider settings
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.local
+/.envrc
+/.secrets/
+/secrets/
+
+# Data is distributed separately from code
+/outputs/
+/data
+/requests/
+/runs/
+/labels/
+/evaluations/
+/datasets/
+*.zip
+*.log
+
+# Environments and build products
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+.DS_Store
+.idea/
+.vscode/
+/dist/
+/build/
+*.egg-info/

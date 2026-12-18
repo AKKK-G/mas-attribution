@@ -1,0 +1,5 @@
+{
+  "report_build": {
+    "errors": "{ok: false, error: string} for an invalid status or a READY version outside this assignment, failed build, missing or modified required file, or critical S1/S2/S5 signal."
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "title": "INTERACTION TRACE",
+  "decisions": "The steps array records model decisions in chronological order.\nEach decision has a global step_id. The agent field identifies\nthe role making the decision.",
+  "steps": "The steps array lists role actions in chronological order. The step_id and agent fields identify the step and the acting role.",
+  "turns": "assignment_id identifies a task assignment, and turn_id\nidentifies a decision turn within that assignment.",
+  "inputs": "visible_inputs records the inputs and history references\navailable to the role before the decision.",
+  "output": "output records the action and associated calls at that step.\nAll results of calls in the same step are produced after\nthe decision.",
+  "messages": "visible_inputs and output show only messages received or sent between roles and submission actions at that step.",
+  "schemas": "tool_schemas contains the tools defined by the execution\nsystem for each role.",
+  "menus": "tools_by_turn lists the tools available to the role at the\ntime. Tool availability is unknown when this information\nis missing.",
+  "events": "tool_events.events records tool invocation events.",
+  "links": "Each step's event_ids refer to individual calls by event_id.\nMultiple calls within the same step share a step_id.",
+  "arguments": "tool_args and tool_return record the submitted arguments\nand the tool's return value, respectively.",
+  "status": "execution_status records the execution status of the call.",
+  "delivery": "delivery records the actual recipient, receiving step,\nand message content.",
+  "observed": "For dispatch, return_observed_at_step identifies the step\nat which the orchestrator actually received the report.",
+  "initial": "tool_events.initial_workspace_ref identifies the initial\nworkspace version.",
+  "workspace": "environment_snapshot.workspace_ref identifies the workspace\nversion immediately before the call.",
+  "state": "workspace_state records the workspace state at the end\nof each step, indexed by after_step.",
+  "versions": "tool_events.workspaces lists input resources and their\nfile hashes by workspace version.",
+  "artifacts": "The artifacts array in a tool event lists the associated\nfrozen files. Each path points to the actual artifact\nat that version."
+}

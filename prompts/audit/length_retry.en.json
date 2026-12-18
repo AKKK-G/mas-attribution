@@ -1,0 +1,4 @@
+{
+  "lookup_or_report": "Your previous response reached the output limit. No part of that response was executed or submitted. Respond concisely. Either invoke an available tool using a native tool call or submit the required JSON report directly. Do not include any text outside the tool call or JSON object.",
+  "report_only": "Your previous response reached the output limit. No report was submitted. Return the complete JSON object required for this stage, with concise Chinese explanations in the specified fields. Do not call tools or include text outside the JSON object."
+}

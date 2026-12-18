@@ -1,0 +1,7 @@
+${intro}
+
+客观限制与交互规则
+${constraints}
+
+角色职责
+${duties}

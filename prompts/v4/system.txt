@@ -1,0 +1,7 @@
+${intro}
+
+OBJECTIVE CONSTRAINTS & PROTOCOL:
+${constraints}
+
+ROLE DUTIES:
+${duties}

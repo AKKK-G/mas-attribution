@@ -1,0 +1,22 @@
+{
+  "title": "交互轨迹说明（Interaction Trace）",
+  "decisions": "steps 按时间顺序记录模型决策。每次决策对应一个全局\nstep_id，agent 是作出决策的角色。",
+  "steps": "steps 按时间顺序记录各角色的行动。step_id 是步骤编号，agent 是执行角色。",
+  "turns": "assignment_id 标识一次任务分配，turn_id 标识该次\n分配内的决策轮次。",
+  "inputs": "visible_inputs 记录该角色在决策前可见的输入及历史引用。",
+  "output": "output 记录该步的动作及关联调用。同一步的调用结果都在\n该次决策之后产生。",
+  "messages": "visible_inputs 与 output 仅展示该步收到和发出的角色间消息及提交动作。",
+  "schemas": "tool_schemas 记录执行系统为各角色定义的工具。",
+  "menus": "tools_by_turn 列出角色当时可用的工具。未记录时，\n可用工具范围未知。",
+  "events": "tool_events.events 记录工具调用事件。",
+  "links": "每步的 event_ids 对应各次调用的 event_id。\n同一步的多次调用共享一个 step_id。",
+  "arguments": "tool_args 和 tool_return 分别记录提交的参数和工具\n返回结果。",
+  "status": "execution_status 记录调用的执行状态。",
+  "delivery": "delivery 记录消息的实际接收者、接收步骤和内容。",
+  "observed": "对于 dispatch，return_observed_at_step 表示调度者\n实际收到汇报的步骤。",
+  "initial": "tool_events.initial_workspace_ref 标识初始工作区版本。",
+  "workspace": "environment_snapshot.workspace_ref 标识调用前的工作区\n版本。",
+  "state": "workspace_state 按 after_step 记录各步结束后的工作区\n状态。",
+  "versions": "tool_events.workspaces 按版本列出生产资料及其文件哈希。",
+  "artifacts": "工具事件中的 artifacts 列出关联的冻结文件，\npath 指向该版本的实际产物。"
+}

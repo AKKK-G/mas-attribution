@@ -1,0 +1,237 @@
+"""Produce blind predictions. No gold annotations, grades or injection logs are loaded here."""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import time
+from pathlib import Path
+from uuid import uuid4
+
+from epistemic_mas.function_calls import FunctionCall
+from epistemic_mas.llm_client import LLMTruncatedResponse
+from .audit_protocol import (ALL_AT_ONCE, AUDIT_METHODS, AUDIT_PROMPT_LAYOUT, AUDIT_PROMPT_VERSION,
+                             AUDIT_READ_POLICY, AUDIT_TOOL_HISTORY_POLICY, AUDIT_VERDICT_POLICY,
+                             JUDGE_READS, LAYERS, LOCAL_OUTPUT_TOKENS, LOCAL_READS, LOCAL_RETRY_OUTPUT_TOKENS,
+                             MAX_FORMAT_RETRIES, MAX_LENGTH_RETRIES, MAX_READ_CALLS,
+                             OUTPUT_TOKENS, RETRY_OUTPUT_TOKENS, SPECIALIST_READS, STEP_METHODS,
+                             OUTPUT_LIMIT_POLICY, SIX_SECTION_BASELINE, SIX_SECTION_LAYOUT, TERMINAL_REPORT_METHODS,
+                             TERMINAL_REPORT_POLICY, TRACE_ENCODING, TRACE_GUIDE_VERSION, TWO_STAGE, TWO_STAGE_POLICY,
+                             TWO_STAGE_BASELINE, TWO_STAGE_PROMPT_LAYOUT, TWO_STAGE_PROMPT_VERSION, terminal_report)
+from .auditors import METHODS, PROFILES, _json, predict
+from .critical import CRITERION
+from .events import step_unit
+from .providers import AUDIT_TIMEOUT_SECONDS, audit_deepseek
+from .storage import run_path, save
+
+
+def audit_request_budget(method: str, steps: int, read_budget: int) -> int:
+    """Network attempts per trace and method, shared across all its stages."""
+    if method in STEP_METHODS:
+        stages = steps + 1
+    else:
+        stages = {"layer_wise": len(LAYERS) + 1, "contract": 2, TWO_STAGE: 2}.get(method, 1)
+    # Keep the stage allowance for long stepwise audits and views without reads.
+    stage_budget = max(5, stages + 3)
+    if method in AUDIT_METHODS:
+        stage_budget += stages * MAX_FORMAT_RETRIES
+    return max(2 * read_budget, read_budget + stage_budget)
+
+
+class _RecordedClient:
+    """Capture the exact audit inputs after evidence selection and lossless serialization."""
+
+    def __init__(self, client, path: Path, profile: str, *, method: str | None = None):
+        self.client = client
+        self.provider = getattr(client, "provider", None)
+        self.path = path
+        self.profile = profile
+        self.json_reports_only = method in TERMINAL_REPORT_METHODS
+        self.number = 0
+
+    def _log_length(self, record: dict) -> None:
+        """Private per-attempt diagnostics, never a tool result or a prediction."""
+        log = self.path / "truncations.jsonl"
+        row = dict(record, request_number=self.number)
+        if self.json_reports_only and not row.get("tool_calls"):
+            # A truncated submission is not a report, even if a fragment parses.
+            row["content"] = None
+        with os.fdopen(os.open(log, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600),
+                       "a", encoding="utf-8") as stream:
+            stream.write(json.dumps(row, ensure_ascii=True, separators=(",", ":")) + "\n")
+
+    def _log_stream(self, snapshot: dict) -> None:
+        """Replace a single private checkpoint per network attempt, outside the evidence packet."""
+        directory = self.path / "stream"
+        directory.mkdir(mode=0o700, exist_ok=True)
+        path = directory / f"{self.number:03d}-{snapshot['attempt']:04d}.json"
+        row = dict(snapshot, request_number=self.number, updated_at=time.time())
+        # Discard ordinary successful prose. Only interrupted attempts and
+        # output-length failures need a redacted diagnostic fragment.
+        if row["complete"] and row["finish_reason"] != "length":
+            row.pop("content", None)
+        save(path, row)
+
+    def complete(self, *, messages, tools, temperature, max_tokens, response_format=None):
+        self.number += 1
+        self.path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = self.path / f"{self.number:03d}.json"
+        request = dict(messages=messages, tools=tools, temperature=temperature)
+        if max_tokens is not None:
+            request["max_tokens"] = max_tokens
+        if response_format is not None:
+            request["response_format"] = response_format
+        entry = dict(criterion=CRITERION, profile=self.profile, request=request, status="pending", response=None)
+        if getattr(self.client, "stream", False) is True:
+            entry["transport"] = {"stream": True, "stream_options": {"include_usage": True}}
+        save(path, entry)
+        supports_logging = hasattr(self.client, "on_truncation")
+        if supports_logging:
+            previous = self.client.on_truncation
+            self.client.on_truncation = self._log_length
+        log_stream = getattr(self.client, "stream", False) is True and hasattr(self.client, "on_stream_snapshot")
+        if log_stream:
+            previous_snapshot = self.client.on_stream_snapshot
+            self.client.on_stream_snapshot = self._log_stream
+        manages_length = hasattr(self.client, "auto_expand_on_truncation")
+        if manages_length:
+            previous_auto = self.client.auto_expand_on_truncation
+            self.client.auto_expand_on_truncation = False
+        try:
+            answer = self.client.complete(**{**request, "max_tokens": max_tokens})
+        except LLMTruncatedResponse:
+            save(path, dict(entry, status="truncated", finish_reason="length", error_type="LLMTruncatedResponse"))
+            raise LLMTruncatedResponse("LLMTruncatedResponse: audit output limit reached.") from None
+        except Exception as exc:
+            # An HTTP error may include private request data in its message.
+            save(path, dict(entry, status="error", error_type=type(exc).__name__))
+            raise RuntimeError(f"Audit provider failed with {type(exc).__name__}.") from None
+        finally:
+            if supports_logging:
+                self.client.on_truncation = previous
+            if log_stream:
+                self.client.on_stream_snapshot = previous_snapshot
+            if manages_length:
+                self.client.auto_expand_on_truncation = previous_auto
+        text = answer.get("content")
+        entry.update(status="returned", response=text if isinstance(text, str) else None)
+        if self.json_reports_only and not answer.get("tool_calls"):
+            report = terminal_report(text) if isinstance(text, str) else None
+            entry.update(response=report, report_extracted=report is not None)
+        # Pair these public calls by ID with role=tool messages in the next
+        # recorded request. Never persist the provider's full assistant object.
+        if answer.get("tool_calls"):
+            entry["tool_content_present"] = bool(isinstance(text, str) and text.strip())
+            try:
+                entry["response_tool_calls"] = [c.assistant_call() for c in FunctionCall.from_message(answer)]
+            except ValueError:
+                entry["status"] = "invalid_tool_calls"
+                save(path, entry)
+                raise
+        save(path, entry)
+        return answer
+
+
+def run_audits(root, ids, methods, *, model, make_client, persist=False, legacy_tools=None,
+               profile: str = "full", views: dict[str, Path] | None = None, dataset=None):
+    if profile not in PROFILES:
+        raise ValueError(f"Unknown audit profile {profile!r}")
+    # Raw provider caches may include non-public assistant fields. The durable
+    # audit log below retains only the evidence-facing request and public reply.
+    with tempfile.TemporaryDirectory(prefix="acl-audit-") as tmp:
+        target = root / "evaluations" if persist else Path(tmp)
+        directory, errors = _predict(root, ids, methods, model, make_client, target, persist, legacy_tools,
+                                     profile, views, Path(tmp) / "requests", dataset=dataset)
+    return directory if persist else None, errors
+
+
+def _predict(root, ids, methods, model, make_client, target, persist, legacy_tools, profile, views, cache, *, dataset=None):
+    ids = list(dict.fromkeys(ids))
+    methods = list(dict.fromkeys(methods))
+    if not ids or not methods or not set(methods) <= set(METHODS):
+        raise ValueError("Provide one or more traces and supported audit methods.")
+    if views is None:
+        views = {i: run_path(root, i) / "audit" for i in ids}
+    else:
+        if any(not i or Path(i).name != i or i in (".", "..") or i not in views for i in ids):
+            raise ValueError("Provide a valid audit view for every trace ID.")
+        views = {i: Path(views[i]) for i in ids}
+    for path in views.values():
+        if path.is_symlink() or not (path / "trajectory.json").is_file():
+            raise ValueError(f"Missing audit view: {path}")
+    units, lengths = set(), {}
+    for trace_id, path in views.items():
+        trace = _json(path, "trajectory.json")
+        units.add(step_unit(trace))
+        lengths[trace_id] = len(trace["steps"])
+    if len(units) != 1:
+        raise ValueError("Evaluate model decisions and legacy role assignments separately.")
+    unit = units.pop()
+    directory = target / uuid4().hex[:16]
+    directory.mkdir(mode=0o700, parents=True)
+    read_budget = MAX_READ_CALLS if profile != "interaction" and set(methods) != {"last_agent"} else 0
+    shared = {"report_policy": TERMINAL_REPORT_POLICY, "allow_preface": True}
+    layouts = {ALL_AT_ONCE: {**shared, "prompt_layout": SIX_SECTION_LAYOUT,
+                             "prompt_baseline": SIX_SECTION_BASELINE,
+                             "prompt_version": AUDIT_PROMPT_VERSION}} if ALL_AT_ONCE in methods else {}
+    source = {"dataset": dataset} if dataset is not None else {}
+    if make_client is audit_deepseek and set(methods) != {"last_agent"}:
+        source["timeout"] = AUDIT_TIMEOUT_SECONDS
+        source.update(stream=True, stream_options={"include_usage": True})
+    two_stage = {TWO_STAGE: {**shared, "policy": TWO_STAGE_POLICY, "prompt_layout": TWO_STAGE_PROMPT_LAYOUT,
+                             "prompt_baseline": TWO_STAGE_BASELINE, "prompt_version": TWO_STAGE_PROMPT_VERSION,
+                             "local_max_reads": min(LOCAL_READS, read_budget),
+                             "judge_max_reads": min(JUDGE_READS, read_budget),
+                             "transfer_unused_reads": False,
+                             "local_output_tokens": LOCAL_OUTPUT_TOKENS, "judge_output_tokens": OUTPUT_TOKENS,
+                             "local_length_retry_tokens": LOCAL_RETRY_OUTPUT_TOKENS,
+                             "max_format_retries_per_stage": MAX_FORMAT_RETRIES}} if TWO_STAGE in methods else {}
+    save(directory / "manifest.json", {"trace_ids": ids, "methods": methods, "model": model, "profile": profile,
+                                       **source, **layouts, **two_stage,
+                                       "prompt_version": (TWO_STAGE_PROMPT_VERSION if set(methods) == {TWO_STAGE}
+                                                          else AUDIT_PROMPT_VERSION),
+                                       "prompt_layout": AUDIT_PROMPT_LAYOUT,
+                                       "read_policy": AUDIT_READ_POLICY if read_budget else None,
+                                       "tool_history_policy": AUDIT_TOOL_HISTORY_POLICY if read_budget else None,
+                                       "verdict_policy": AUDIT_VERDICT_POLICY,
+                                       "trace_guide": TRACE_GUIDE_VERSION if set(methods) != {"last_agent"} else None,
+                                       "trace_encoding": TRACE_ENCODING, "output_limit_policy": OUTPUT_LIMIT_POLICY,
+                                       "output_tokens": OUTPUT_TOKENS, "retry_output_tokens": RETRY_OUTPUT_TOKENS,
+                                       "max_length_retries_per_request": MAX_LENGTH_RETRIES,
+                                       "lossless_methods": [m for m in methods if m != "last_agent"],
+                                       "layer_specialist_max_reads": SPECIALIST_READS if read_budget and "layer_wise" in methods else 0,
+                                       "max_read_calls": read_budget, "step_unit": unit, "criterion": CRITERION})
+    if persist:
+        print(f"Predictions  {directory}", flush=True)
+    errors = 0
+    with (directory / "predictions.jsonl").open("x", encoding="utf-8") as log:
+        for method in methods:
+            for trace_id, view in views.items():
+                row = {"trace_id": trace_id, "method": method, "profile": profile, "step_unit": unit,
+                       "criterion": CRITERION}
+                client = None
+                try:
+                    if method != "last_agent":
+                        request_budget = audit_request_budget(method, lengths[trace_id], read_budget)
+                        client = make_client(model, cache / method / trace_id, request_budget)
+                        row["max_api_calls"] = request_budget
+                    auditor = client
+                    if persist and client is not None:
+                        auditor = _RecordedClient(client, directory / "audit_calls" / method / trace_id,
+                                                  profile, method=method)
+                    result = predict(view, method, auditor, legacy=(legacy_tools or {}).get(trace_id), profile=profile)
+                    if result.get("criterion") != CRITERION:
+                        raise ValueError("Auditor did not use the evaluation criterion")
+                    row.update(status="answered" if result["origin"] else "abstained", **result)
+                except (ValueError, RuntimeError, OSError, KeyError, TypeError) as exc:
+                    # Infrastructure errors and invalid outputs are not model abstentions.
+                    row.update(status="error", error=f"{type(exc).__name__}: {exc}")
+                    errors += 1
+                if client is not None:
+                    row.update(api_calls=client.call_count, usage=client.usage)
+                print(method, trace_id, row["status"], flush=True)
+                if not persist:
+                    print(json.dumps(row, ensure_ascii=False))
+                log.write(json.dumps(row, ensure_ascii=False) + "\n")
+                log.flush()
+    return directory, errors

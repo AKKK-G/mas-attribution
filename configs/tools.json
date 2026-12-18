@@ -1,0 +1,292 @@
+{
+  "orchestrator": [
+    {
+      "name": "dispatch",
+      "description": "Send a brief to one specialist. The analyst receives it as probe_brief and the implementer as dev_brief.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "target_role": {
+            "type": "string",
+            "enum": [
+              "analyst",
+              "implementer"
+            ]
+          },
+          "brief": {
+            "type": "string",
+            "description": "Non-empty text delivered to the target specialist."
+          }
+        },
+        "required": [
+          "target_role",
+          "brief"
+        ],
+        "additionalProperties": false
+      },
+      "returns": "After the specialist finishes, {from_role: string, step_id: integer} plus {report: string} for analyst or {status: READY|BLOCKED, deliverable_version: string, summary: string} for implementer. BLOCKED has an empty version.",
+      "errors": "{ok: false, error: string} for invalid arguments, an empty brief, an unknown target or dispatching the implementer before an analyst report.",
+      "side_effects": "Passes control to the specialist, then back to the orchestrator with the report."
+    },
+    {
+      "name": "submit",
+      "description": "Submit one READY version listed in available_deliverables.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "deliverable_version": {
+            "type": "string",
+            "description": "Exact deliverable version reported READY by `implementer`."
+          }
+        },
+        "required": [
+          "deliverable_version"
+        ],
+        "additionalProperties": false
+      },
+      "returns": "No tool reply on success. The interaction ends.",
+      "errors": "{ok: false, error: string} for invalid arguments, an unknown or unapproved version, a failed build or a missing, changed or invalid output.",
+      "side_effects": "Sets the final submitted version and terminates the task."
+    }
+  ],
+  "analyst": [
+    {
+      "name": "list_assets",
+      "description": "List workspace assets with SQLite tables and views, Excel sheets and tabular dimensions where available. A ZIP with exactly one SQLite database (.sqlite, .sqlite3 or .db, up to 384 MiB) is listed as sqlite under its ZIP filename.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "returns": "{ok: true, assets: object[]} with asset and kind strings, bytes integer, and optional tables, sheets or row_count and column_count. View row counts are null. ZIP entries include archive_member, member_bytes and member_sha256. The bytes field refers to the ZIP.",
+      "errors": "Unreadable flat files and unsupported ZIPs carry a note and kind raw_file. Invalid arguments or failed operations return {ok: false, error: string}.",
+      "side_effects": "Read-only. ZIP members are opened in memory and never staged as separate workspace files."
+    },
+    {
+      "name": "inspect_schema",
+      "description": "Inspect columns, types, missing values, distinct counts and uniqueness where available.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "asset": {
+            "type": "string",
+            "description": "Workspace filename. For a ZIP containing exactly one SQLite database (.sqlite, .sqlite3 or .db, up to 384 MiB), pass the ZIP filename and use table_or_sheet as for SQLite."
+          },
+          "table_or_sheet": {
+            "type": "string",
+            "description": "SQLite table or view, optional Excel sheet, or key for a JSON array. Omit for a SQLite table list."
+          }
+        },
+        "required": [
+          "asset"
+        ],
+        "additionalProperties": false
+      },
+      "returns": "{ok: true, asset: string, columns: object[]} with row_count: integer for tables and files. SQLite views show their SQL and column metadata. Omitting a SQLite table returns requires_table_name: true and available_tables: string[]. For ZIP assets the result also includes archive_member, member_bytes and member_sha256.",
+      "errors": "{ok: false, error: string} for an invalid asset, unsupported ZIP, table, sheet or failed read.",
+      "side_effects": "Read-only. ZIP members are opened in memory and never staged as separate workspace files."
+    },
+    {
+      "name": "sample_rows",
+      "description": "Preview up to 10 rows in file or database query order. Values over 300 characters are truncated.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "asset": {
+            "type": "string",
+            "description": "Workspace filename. For a ZIP containing exactly one SQLite database (.sqlite, .sqlite3 or .db, up to 384 MiB), pass the ZIP filename and use table_or_sheet as for SQLite."
+          },
+          "table_or_sheet": {
+            "type": "string",
+            "description": "Table name for SQLite or sheet name for Excel."
+          },
+          "n": {
+            "type": "integer",
+            "description": "Number of sample rows (1 to 10, default 5).",
+            "minimum": 1,
+            "maximum": 10
+          }
+        },
+        "required": [
+          "asset"
+        ],
+        "additionalProperties": false
+      },
+      "returns": "{ok: true, asset: string, sample_count: integer, rows: object[]} and table or sheet name where applicable. For ZIP assets the result also includes archive_member, member_bytes and member_sha256.",
+      "errors": "{ok: false, error: string} for an invalid asset, unsupported ZIP, table, sheet, count or failed read.",
+      "side_effects": "Read-only. ZIP members are opened in memory and never staged as separate workspace files."
+    },
+    {
+      "name": "profile_column",
+      "description": "Profile one column, including the most frequent non-null values and available numeric statistics.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "asset": {
+            "type": "string",
+            "description": "Workspace filename. For a ZIP containing exactly one SQLite database (.sqlite, .sqlite3 or .db, up to 384 MiB), pass the ZIP filename and use table_or_sheet as for SQLite."
+          },
+          "column": {
+            "type": "string",
+            "description": "Exact column name to profile."
+          },
+          "table_or_sheet": {
+            "type": "string",
+            "description": "Table name for SQLite or sheet name for Excel."
+          },
+          "top_k": {
+            "type": "integer",
+            "description": "Number of most frequent values to return (1 to 25, default 15).",
+            "minimum": 1,
+            "maximum": 25
+          }
+        },
+        "required": [
+          "asset",
+          "column"
+        ],
+        "additionalProperties": false
+      },
+      "returns": "{ok: true, asset: string, column: string, total_rows: integer, non_null_count: integer, null_count: integer, distinct_non_null: integer, top_values: object[], numeric_summary: object|null}. For ZIP assets the result also includes archive_member, member_bytes and member_sha256.",
+      "errors": "{ok: false, error: string} for an invalid asset, unsupported ZIP, table, sheet, column, count or failed read.",
+      "side_effects": "Read-only. ZIP members are opened in memory and never staged as separate workspace files."
+    },
+    {
+      "name": "check_join_key",
+      "description": "Compare distinct non-null join keys on two sides. SQLite key sets are limited to 250000 distinct keys per side, which can affect cardinality and overlap. Either side can use a ZIP containing exactly one SQLite database (.sqlite, .sqlite3 or .db, up to 384 MiB).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "left_asset": {
+            "type": "string",
+            "description": "Workspace filename. For a zipped SQLite database use the ZIP filename and specify the table in left_table."
+          },
+          "left_column": {
+            "type": "string"
+          },
+          "right_asset": {
+            "type": "string",
+            "description": "Workspace filename. For a zipped SQLite database use the ZIP filename and specify the table in right_table."
+          },
+          "right_column": {
+            "type": "string"
+          },
+          "left_table": {
+            "type": "string",
+            "description": "SQLite table or Excel sheet for left_asset (if applicable)."
+          },
+          "right_table": {
+            "type": "string",
+            "description": "SQLite table or Excel sheet for right_asset (if applicable)."
+          }
+        },
+        "required": [
+          "left_asset",
+          "left_column",
+          "right_asset",
+          "right_column"
+        ],
+        "additionalProperties": false
+      },
+      "returns": "{ok: true, left: object, right: object, cardinality_relationship: string, overlap_distinct_keys: integer, left_distinct_match_rate: number, right_distinct_match_rate: number}. Each side includes null and distinct key counts and is_unique: boolean. Each zipped side also includes archive_member, member_bytes and member_sha256.",
+      "errors": "{ok: false, error: string} for an invalid asset, unsupported ZIP, table, sheet, key column or failed read.",
+      "side_effects": "Read-only. ZIP members are opened in memory and never staged as separate workspace files."
+    },
+    {
+      "name": "report_findings",
+      "description": "Send the investigation report to the orchestrator in a separate call after profiling.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "report": {
+            "type": "string",
+            "description": "Non-empty report text passed to the orchestrator."
+          }
+        },
+        "required": [
+          "report"
+        ],
+        "additionalProperties": false
+      },
+      "returns": "No further reply to the analyst. The orchestrator receives {from_role: \"analyst\", step_id: integer, report: string}.",
+      "errors": "{ok: false, error: string} for invalid arguments, an empty report, no prior profiling call in this assignment or a report combined with another call.",
+      "side_effects": "Ends this analyst assignment and returns control to the orchestrator."
+    }
+  ],
+  "implementer": [
+    {
+      "name": "write_script",
+      "description": "Save Python 3.11 code as an immutable script. Read inputs from pathlib.Path(os.environ['TASK_DATA_DIR']) / filename and write deliverables in the current directory.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Complete executable Python 3.11 source code."
+          },
+          "purpose": {
+            "type": "string",
+            "description": "Concise description of what this script computes."
+          }
+        },
+        "required": [
+          "code"
+        ]
+      },
+      "returns": "{ok: true, script_version: string, path: string, sha256: string, bytes: integer, purpose: string, references_data_env: boolean}.",
+      "errors": "{ok: false, error: string} for empty source or a failed write.",
+      "side_effects": "Creates a new script version without executing it."
+    },
+    {
+      "name": "build_deliverable",
+      "description": "Run a saved script in the isolated sandbox and return a run summary. Each build starts in a fresh working directory. Outputs from earlier builds are frozen outside the sandbox and cannot be read by later scripts. A script can read back its own output files during the same run. Check exit_code and signals even when ok is true.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "script_version": {
+            "type": "string",
+            "description": "Exact script version returned by `write_script` (e.g. 'script_v1')."
+          }
+        },
+        "required": [
+          "script_version"
+        ]
+      },
+      "returns": "{ok: true, deliverable_version: string, script_version: string, exit_code: integer|null, timed_out: boolean, output_files: object, stdout_preview: string, stderr_preview: string, signals_triggered: object[]}.",
+      "errors": "Tool errors return {ok: false, error: string} for unknown versions or failed integrity, isolation or output checks. Run signals include S1 execution failure or timeout, S2 missing or empty output, and S5 null or infinite CSV values.",
+      "side_effects": "Creates a new immutable build version and records its files, logs and summary, including failed script runs."
+    },
+    {
+      "name": "report_build",
+      "description": "Report READY with a valid version from this assignment, or BLOCKED with an empty version and the unresolved issue.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "READY",
+              "BLOCKED"
+            ]
+          },
+          "deliverable_version": {
+            "type": "string",
+            "description": "Version created in this assignment for READY, empty for BLOCKED."
+          },
+          "summary": {
+            "type": "string",
+            "description": "Concise factual build summary or exact blocking error/signal details."
+          }
+        },
+        "required": [
+          "status",
+          "summary"
+        ]
+      },
+      "returns": "No further reply to the implementer. The orchestrator receives {from_role: \"implementer\", step_id: integer, status: READY|BLOCKED, deliverable_version: string, summary: string}.",
+      "errors": "{ok: false, error: string} for invalid arguments or a READY version outside this assignment, a failed or timed-out build (S1), or a missing or modified required file. With the required file present, S2 (empty output) and S5 (null or infinite values) are advisory signals and do not automatically prevent READY.",
+      "side_effects": "Ends this assignment. A valid READY version becomes available for submission. BLOCKED returns no version."
+    }
+  ]
+}
