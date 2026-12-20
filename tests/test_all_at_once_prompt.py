@@ -52,7 +52,7 @@ class AllAtOncePromptTest(unittest.TestCase):
         self.assertEqual(manifest["name"], SIX_SECTION_BASELINE)
         self.assertEqual(manifest["prompt_prose_limit_chars"], 1000)
         self.assertEqual(manifest["max_read_calls"], MAX_READ_CALLS)
-        self.assertEqual(manifest["prompt_version"], "v9")
+        self.assertEqual(manifest["prompt_version"], "v11")
         self.assertEqual(manifest["trace_guide"], "trace_fields_v2")
         self.assertEqual(manifest["tool_history_policy"], AUDIT_TOOL_HISTORY_POLICY)
         for lang in ("en", "zh"):
@@ -71,10 +71,12 @@ class AllAtOncePromptTest(unittest.TestCase):
                 self.assertEqual(len(heads), 6)
                 self.assertEqual(heads, [part.splitlines()[0]
                                          for part in two_stage_prompt("judge", lang).split("\n# ")])
-                source = audit_definition(lang)
+                source = audit_definition(lang, version="v11")
                 both = source[source.index(first):source.index(last)].strip()
                 self.assertEqual(prompt.count(both), 1)
                 self.assertIn(both, sections[3])
+                self.assertNotRegex(prompt.lower(), r"counterfactual|exogenous conditions|反事实|外生条件")
+                self.assertIn("unauthorized external" if lang == "en" else "未经授权的外部改变", both)
                 self.assertIn("The task ultimately failed." if lang == "en" else "任务最终失败", prompt)
                 read, strict = output_reminder(lang).split("\n2. ")
                 self.assertEqual(prompt.count(read), 1)
@@ -118,6 +120,15 @@ class AllAtOnceRuntimeTest(unittest.TestCase):
     # Reuse the same public trajectory, workspace versions and indexed file as
     # the two-stage tests so the only variable is the auditing method.
     setUp = fixtures.TwoStageTest.setUp
+
+    def test_environment_origin_stays_at_reported_use_even_after_an_earlier_change(self):
+        client = Mock(provider="offline")
+        use = dict(fixtures.CHANGE, step=3)
+        client.complete.return_value = reply(use)
+        result = predict(self.root, "all_at_once", client)
+        self.assertEqual(result["origin"], use)
+        self.assertEqual(result["changed_at_step"], 2)
+        self.assertEqual(result["stage_reports"], [])
 
     def test_shared_extraction_keeps_the_last_evidence_and_validates_the_stage(self):
         body = reply(fixtures.TOOL)["content"]
@@ -211,6 +222,9 @@ class AllAtOnceRuntimeTest(unittest.TestCase):
                                            views={"case": self.root})
         self.assertEqual(errors, 0)
         manifest = load(directory / "manifest.json")
+        self.assertEqual(manifest["prompt_version"], "v11")
+        self.assertEqual(manifest["all_at_once"]["prompt_version"], "v11")
+        self.assertEqual(manifest["prompt_layout"], "six_sections_v1")
         self.assertEqual(manifest["all_at_once"]["prompt_layout"], "six_sections_v1")
         self.assertEqual(manifest["all_at_once"]["prompt_baseline"], SIX_SECTION_BASELINE)
         self.assertEqual(manifest["all_at_once"]["report_policy"], "terminal_json_v2")

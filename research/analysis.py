@@ -121,7 +121,7 @@ def analyze(root, evaluation_id, labels, *, persist=False):
                 fields = ("explanation", "counterfactual", "earliest_reason")
                 # A mixed run may use different prompt versions for its methods.
                 version = manifest.get(entry["method"], {}).get("prompt_version", manifest.get("prompt_version"))
-                if version in ("v5", "v6", "v7", "v8", "v9", "v10"):
+                if version in ("v5", "v6", "v7", "v8", "v9", "v10", "v11"):
                     _check_three_field_verdict(entry, key)
                     if entry["method"] == TWO_STAGE and status == "answered":
                         reports = entry.get("stage_reports")
@@ -134,11 +134,13 @@ def analyze(root, evaluation_id, labels, *, persist=False):
                             raise ValueError(f"No independently verified change boundary for {key}.")
                         candidates = reports[0]["candidates"]
                         policy = manifest.get("two_stage", {}).get("policy")
-                        if policy == TWO_STAGE_POLICY:
+                        if policy is None and version == "v11":
+                            policy = TWO_STAGE_POLICY
+                        if policy in (TWO_STAGE_POLICY, "flat_events_v4"):
                             candidates = flat_candidates(candidates)
                         elif policy == GROUPED_TWO_STAGE_POLICY:
                             candidates = grouped_candidates(candidates)
-                        check_candidate_origin(entry["origin"], candidates, changed_at_step=boundary)
+                        check_candidate_origin(entry["origin"], candidates, changed_at_step=boundary, policy=policy)
                     optional = manifest.get("verdict_policy") == AUDIT_VERDICT_POLICY
                     verdict_explanation(entry.get("explanation"), attributed=optional and status == "answered")
                     fields = ()

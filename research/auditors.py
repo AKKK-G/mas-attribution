@@ -18,7 +18,7 @@ from .audit_reads import ReadError
 from .audit_protocol import (ALL_AT_ONCE, AUDIT_METHODS, EARLY_STOP, JUDGE_READS, LAYERS, LOCAL_OUTPUT_TOKENS, LOCAL_READS,
                              LOCAL_RETRY_OUTPUT_TOKENS, MAX_FORMAT_RETRIES, MAX_LENGTH_RETRIES, MAX_READ_CALLS,
                              OUTPUT_TOKENS, RETRY_OUTPUT_TOKENS, SPECIALIST_READS, length_retry_prompt,
-                             STEP_METHODS, TERMINAL_REPORT_METHODS, TWO_STAGE, CandidateSelectionError,
+                             STEP_METHODS, TERMINAL_REPORT_METHODS, TWO_STAGE,
                              all_at_once_prompt, audit_definition,
                              canonical_layer, check_candidate_origin, final_output,
                              instruction as stage_instruction, local_error_report, output_reminder,
@@ -511,13 +511,7 @@ def _two_stage(root, client, packet, events, profile, remaining):
 
     def parse(text):
         verdict = _decode(text, events)
-        origin = verdict["origin"]
-        boundary = None
-        if origin and origin["layer"] == "environment" and ledger.get("workspaces"):
-            boundary = environment_boundary(ledger, origin["component"], origin["step"])
-            if boundary is None:
-                raise CandidateSelectionError("No matching change at the selected step")
-        check_candidate_origin(origin, local["candidates"], changed_at_step=boundary)
+        check_candidate_origin(verdict["origin"], local["candidates"])
         return verdict
 
     # The two stages have separate caps. Unused profiling reads do not carry over.

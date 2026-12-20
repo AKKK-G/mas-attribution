@@ -63,7 +63,7 @@ unzip -q mas-162-v1-private-labels.zip
 
 ## 模型审计
 
-`./mas criterion` 显示关键性错误定义。判断局部违规后，固定任务、此前交互和其他外生条件，考察只消除该错误并允许后续自然发展时任务能否成功。在符合条件的来源中选最早者。持续的工具或环境错误按首次有效致错步骤定位。
+`./mas criterion` 显示标注与复核采用的关键性错误定义。判断局部违规后，固定任务、此前交互和其他外生条件，考察只消除该错误并允许后续自然发展时任务能否成功。在符合条件的来源中选最早者。持续的工具或环境错误按首次有效致错步骤定位。
 
 首次在线使用前，复制 [.env.example](.env.example) 为本地 `.env`。使用 OneAPI 时填写自己的 HTTPS 地址 `ONEAPI_BASE_URL` 和 `ONEAPI_KEY`。在线审计会把所选公开证据及查阅结果发送到配置的模型服务，并产生 API 费用。密钥和实验日志均不应提交。
 
@@ -83,7 +83,19 @@ cp -n .env.example .env
 | `step_by_step_early_stop` | 逐步查看，允许提前给出完整结论 |
 | `layer_wise` | 按模型、工具、环境分层审查，再综合裁决 |
 
-整条审计使用 V9 提示词，双阶段使用 V10。每种方法每条轨迹最多查阅 120 次，双阶段各 60 次，失败和重复查阅也计数。审计使用流式请求，关闭思考模式。常规单轮输出上限为 4,096 tokens，双阶段初审在截断后的纠正请求可达 8,192 tokens。具体配置见[审计协议](research/audit_protocol.py)和[模型连接](research/providers.py)。
+整条审计和双阶段审计使用 V11。模型根据公开证据、后续修复及实际提交内容判断哪些局部错误导致最终失败，从中选最早的一项。提示词未显式要求反事实检验，标注与复核标准保持不变。逐步和分层审计沿用 V9。
+
+| V11 完整提示词（`full`） | 英文运行版 | 中文对照版 |
+| --- | --- | --- |
+| 整条审计 | [英文](prompts/audit/baselines/all_at_once_v11/prompt.en.txt) | [中文](prompts/audit/baselines/all_at_once_v11/prompt.zh.txt) |
+| 双阶段初审 | [英文](prompts/audit/baselines/two_stage_v11/local.en.txt) | [中文](prompts/audit/baselines/two_stage_v11/local.zh.txt) |
+| 双阶段终裁 | [英文](prompts/audit/baselines/two_stage_v11/judge.en.txt) | [中文](prompts/audit/baselines/two_stage_v11/judge.zh.txt) |
+
+**环境错误按使用异常生产资料且产生实际影响的步骤定位。** 生产资料因未经授权的外部改变而偏离初始状态，且使用该资料影响了智能体决策或执行结果，才构成环境错误。仅有版本变化或挂载记录不足以判定。例如第 2 步前文件遭到篡改，第 4、6 步的计算受到影响，初审分别记录第 4、6 步。同一步多次使用同一异常文件时合并为一个候选，列明各次影响与证据。环境错误的 `call_index` 始终为 `null`。
+
+双阶段采用 `flat_events_v5`。终裁对三类错误均须原样复制所选候选的 `layer`、`component`、`step` 和 `call_index`。历史 `flat_events_v4` 按原规则评分，环境候选记录变更边界，终裁可定位到该版本生效期间的致错步。
+
+每种方法每条轨迹最多查阅 120 次，双阶段各 60 次，失败和重复查阅也计数。审计使用流式请求，关闭思考模式。常规单轮输出上限为 4,096 tokens，双阶段初审在截断后的纠正请求可达 8,192 tokens。具体配置见[审计协议](research/audit_protocol.py)和[模型连接](research/providers.py)。
 
 ## 三角色执行
 

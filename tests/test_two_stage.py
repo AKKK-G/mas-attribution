@@ -156,7 +156,8 @@ class TwoStageTest(unittest.TestCase):
         self.assertNotIn("{audit_capabilities}", system)
         schema = final_output().split("\n\n", 1)[1]
         self.assertNotIn(schema, system)
-        self.assertIn("Counterfactual Necessity", judge["messages"][0]["content"])
+        self.assertNotIn("counterfactual", judge["messages"][0]["content"].lower())
+        self.assertIn(schema, judge["messages"][0]["content"])
         self.assertIn("set origin to null", judge["messages"][0]["content"])
         for call in (judge, final):
             system = call["messages"][0]["content"]
@@ -212,7 +213,7 @@ class TwoStageTest(unittest.TestCase):
                         note(candidates=[dict(finding(TOOL), occurrences=[])]),
                         note(candidates=[finding(MODEL), dict(finding(CHANGE), violation="")]),
                         report(dict(TOOL, call_index=0)), report(dict(MODEL, step=2)),
-                        report(dict(CHANGE, step=3)), report(dict(CHANGE, component="absent.csv"))):
+                        report(dict(CHANGE, step=1)), report(dict(CHANGE, component="absent.csv"))):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 self.audit(invalid)
             self.assertEqual(self.client.complete.call_count, 1)
@@ -248,7 +249,7 @@ class TwoStageTest(unittest.TestCase):
             [finding(TOOL), dict(finding(TOOL), evidence=["another perspective"])],
             [finding(TOOL), finding(TOOL, violation="  Reported   value differs.  ")],
             [finding(MODEL), finding(dict(MODEL, layer="agent"))],
-            [finding(CHANGE), finding(CHANGE, violation="Another description of the same file change.")],
+            [finding(CHANGE), finding(CHANGE, violation="Another affected call in this step.")],
         ]
         for candidates in variants:
             with self.subTest(candidates=candidates), self.assertRaises(ValueError):
@@ -303,12 +304,12 @@ class TwoStageTest(unittest.TestCase):
             self.audit(local, reply(dict(TOOL, call_index=6)))
         self.assertEqual(self.client.complete.call_count, 2)
 
-    def test_two_stage_prompts_match_independent_v10_snapshots(self):
+    def test_two_stage_prompts_match_independent_v11_snapshots(self):
         root = Path(__file__).resolve().parents[1] / "prompts/audit/baselines" / TWO_STAGE_BASELINE
         manifest = json.loads((root / "manifest.json").read_text())
         self.assertEqual(manifest["name"], TWO_STAGE_BASELINE)
-        self.assertEqual(manifest["prompt_version"], "v10")
-        self.assertEqual(manifest["policy"], "flat_events_v4")
+        self.assertEqual(manifest["prompt_version"], "v11")
+        self.assertEqual(manifest["policy"], "flat_events_v5")
         self.assertEqual(manifest["prompt_prose_limit_chars"], 1000)
         for stage in ("local", "judge"):
             self.assertEqual(manifest[f"{stage}_max_reads"], 60)
@@ -368,39 +369,44 @@ class TwoStageTest(unittest.TestCase):
             for options in ({}, {"profile": "trace"}, {"profile": "interaction"},
                             {"remaining_reads": 0}, {"tool_names": ("read_material",)}):
                 with self.subTest(lang=lang, options=options):
-                    base = all_at_once_prompt(lang, **options).split("\n# ")
+                    base = all_at_once_prompt(lang, **{"remaining_reads": LOCAL_READS, **options}).split("\n# ")
                     local = two_stage_prompt("local", lang, **options).split("\n# ")
                     judge = two_stage_prompt("judge", lang, **options).split("\n# ")
                     self.assertEqual(judge[0], base[0])
-                    # Both stages use the common interaction protocol but have their own field requirements.
+                    # The two definitions together must reproduce the single-stage definitions.
+                    critical_def = judge[3].split("\n\n", 1)[1]
+                    self.assertEqual(base[3], local[3].rstrip() + "\n\n" + critical_def)
                     common = base[5].split("\n\n{", 1)[0].rsplit("\n\n", 1)[0]
                     self.assertEqual(local[5].split("\n\n{", 1)[0], common)
-                    self.assertEqual(judge[5].split("\n\n{", 1)[0], common)
+                    self.assertTrue(judge[5].startswith(base[5]))
                     impact = "actual contents" if lang == "en" else "实际提交的内容"
                     self.assertIn(impact, judge[4])
                     self.assertNotIn(impact, local[4])
+                    # The judge adds the handoff description before the shared trace and tool guide.
+                    failure = "The task ultimately failed." if lang == "en" else "已知该任务最终失败。"
+                    guide = base[2].split(failure)[1]
                     for text in (local, judge):
-                        self.assertEqual("SQL" in text[2], "read_" in text[2])
-                    self.assertNotIn("SQL", base[2])
-                    self.assertNotIn("Counterfactual Necessity", base[3])
+                        self.assertEqual(text[2].split(failure)[1], guide)
+                        self.assertEqual(text[4].split("\n2. ")[0], base[4].split("\n2. ")[0])
+                        self.assertNotRegex("".join(text).lower(), r"counterfactual|exogenous conditions|反事实|外生条件")
 
     def test_local_prompt_in_both_languages_keeps_only_the_local_definition(self):
-        for lang, critical, capabilities, behavior, repeated in (
-            ("en", "CRITICAL ERROR", "AUDIT CAPABILITIES", "execution, return values, and actual effects",
-             "assess each position"),
-            ("zh", "关键性错误（Critical Error）", "审计能力（Audit Capabilities）", "执行行为、返回结果及实际产生的影响",
-             "分别判断各位置"),
+        for lang, critical, capabilities, effect, rules in (
+            ("en", "CRITICAL ERROR", "AUDIT CAPABILITIES", "affects that decision or its execution result",
+             ("mount record alone does not establish", "a separate candidate for each such step", "in a single candidate")),
+            ("zh", "关键性错误（Critical Error）", "审计能力（Audit Capabilities）", "对其决策或决策的执行结果产生了实际影响",
+             ("仅凭文件版本变化或挂载记录", "按步骤分别记录", "在同一候选中列明")),
         ):
             with self.subTest(lang=lang):
-                source = audit_definition(lang)
+                source = audit_definition(lang, version="v11")
                 prompt = two_stage_prompt("local", lang)
                 self.assertNotIn("occurrences", prompt)
                 sections = prompt.split("\n# ")
                 for name in ("Model Error", "Harness Error", "Environment Error"):
                     self.assertEqual(sections[3].count(name), 1)
-                self.assertIn(behavior, sections[3])
-                self.assertIn("Responsibility Boundaries", sections[4])
-                self.assertIn(repeated, sections[4])
+                self.assertIn(effect, sections[3])
+                for rule in rules:
+                    self.assertIn(rule, " ".join(sections[4].split()))
                 self.assertNotIn("build_deliverable", prompt)
                 self.assertNotIn(critical, prompt)
                 self.assertIn(source[source.index(capabilities) + len(capabilities):].strip(), sections[2])
@@ -418,14 +424,13 @@ class TwoStageTest(unittest.TestCase):
                 sections = prompt.split("\n# ")
                 self.assertIn(premise, sections[4])
                 self.assertIn(critical, sections[3])
-                self.assertIn("Counterfactual Necessity", sections[3])
-                self.assertIn("single source" if lang == "en" else "单一错误来源", sections[3])
-                self.assertIn("same persistent tool defect" if lang == "en" else "同一持续性工具缺陷", sections[4])
-                self.assertIn("step and call_index" if lang == "en" else "step 和 call_index", sections[4])
+                self.assertIn("earliest" if lang == "en" else "最早发生的关键性错误", sections[3])
+                self.assertIn("step and call_index" if lang == "en" else "step 和 call_index",
+                              " ".join(sections[4].split()))
                 self.assertNotIn(local, prompt)
                 self.assertNotIn("{critical_error_definition}", prompt)
                 self.assertNotIn("{audit_capabilities}", prompt)
-        # Earlier entries may be irrelevant or have a later effective step.
+        # Earlier local errors need not have caused the failure.
         result = self.audit(report(CHANGE, TOOL, MODEL), reply(TOOL), provider="oneapi")
         self.assertEqual(result["origin"], TOOL)
         self.assertEqual(self.preview("local"), self.calls[0]["messages"][0]["content"])
@@ -439,18 +444,31 @@ class TwoStageTest(unittest.TestCase):
                 self.audit(report(MODEL, TOOL), reply(alternative))
             self.assertEqual(self.client.complete.call_count, 2)
 
-    def test_environment_impact_must_belong_to_the_reported_change(self):
-        effective = dict(CHANGE, step=3)
-        result = self.audit(report(CHANGE), reply(effective))
+    def test_environment_uses_of_one_version_are_separate_candidates_by_step(self):
+        later = dict(CHANGE, step=3)
+        # Two calls share one snapshot at step 2. Step 3 reuses it.
+        first = dict(finding(CHANGE), evidence=["step 2 call 3", "step 2 call 6"])
+        candidates = [first, finding(later)]
+        result = self.audit(note(candidates=candidates), reply(later))
+        self.assertEqual(result["stage_reports"][0]["candidates"], candidates)
         self.assertEqual(result["changed_at_step"], 2)
-        self.assertEqual(result["origin"], effective)
-        for sid in (1, 5):
-            with self.subTest(step=sid), self.assertRaises(ValueError):
-                self.audit(report(CHANGE), reply(dict(CHANGE, step=sid)))
-        # The trace-only profile has no independent snapshots to establish
-        # how long a change persisted. It cannot authorize moving the step.
+        self.assertEqual(result["origin"], later)
+
+    def test_judge_cannot_move_environment_step_even_within_one_version(self):
+        later = dict(CHANGE, step=3)
+        for profile in ("full", "trace", "interaction"):
+            for listed, selected in ((CHANGE, later), (later, CHANGE), (CHANGE, dict(CHANGE, step=5))):
+                with self.subTest(profile=profile, listed=listed, selected=selected), self.assertRaises(ValueError):
+                    self.audit(report(listed), reply(selected), profile=profile)
+                self.assertEqual(self.client.complete.call_count, 2)
+
+    def test_local_environment_candidate_rejected_after_material_is_restored(self):
+        ledger = json.loads((self.root / "tool_events.json").read_text())
+        ledger["events"][-1]["environment_snapshot"]["workspace_ref"] = ledger["initial_workspace_ref"]
+        self.save_ledger(ledger)
         with self.assertRaises(ValueError):
-            self.audit(report(CHANGE), reply(effective), profile="trace")
+            self.audit(report(dict(CHANGE, step=5)))
+        self.assertEqual(self.client.complete.call_count, 1)
 
     def test_separate_environment_changes_require_separate_candidates(self):
         second = dict(CHANGE, step=5)
@@ -548,8 +566,8 @@ class TwoStageTest(unittest.TestCase):
         manifest = json.loads((directory / "manifest.json").read_bytes())
         self.assertEqual(manifest["two_stage"]["report_policy"], "terminal_json_v2")
         self.assertEqual(manifest["two_stage"]["prompt_baseline"], TWO_STAGE_BASELINE)
-        self.assertEqual(manifest["two_stage"]["prompt_version"], "v10")
-        self.assertEqual(manifest["prompt_version"], "v10")
+        self.assertEqual(manifest["two_stage"]["prompt_version"], "v11")
+        self.assertEqual(manifest["prompt_version"], "v11")
         self.assertTrue(manifest["two_stage"]["allow_preface"])
         logs = [json.loads(path.read_bytes()) for path in
                 sorted((directory / "audit_calls/two_stage/case").glob("*.json"))]
@@ -566,7 +584,8 @@ class TwoStageTest(unittest.TestCase):
         self.assertEqual(self.calls, calls)
 
     def test_wrong_environment_index_requires_explicit_null_in_both_stages(self):
-        invalid = dict(CHANGE, call_index=1)
+        # Even a real call index within the batch cannot identify a shared snapshot.
+        invalid = dict(CHANGE, call_index=3)
         result = self.audit(report(invalid), report(CHANGE), reply(invalid), reply(CHANGE), provider="oneapi")
         self.assertEqual(result["origin"], CHANGE)
         self.assertEqual(len(self.calls), 4)
@@ -574,7 +593,7 @@ class TwoStageTest(unittest.TestCase):
             retry = self.calls[index]
             self.assertEqual(retry["tools"], [])
             self.assertIn("For environment errors, call_index MUST be null", retry["messages"][-1]["content"])
-            self.assertIn('"call_index": 1', retry["messages"][-2]["content"])
+            self.assertIn('"call_index": 3', retry["messages"][-2]["content"])
 
     def test_oneapi_format_retries_are_stage_local_and_keep_the_constraint(self):
         result = self.audit(note(malformed="STAGE_ONE_ONLY"), report(MODEL),
@@ -601,8 +620,8 @@ class TwoStageTest(unittest.TestCase):
         correction = self.calls[-1]["messages"][-1]["content"]
         self.assertTrue(correction.isascii())
         self.assertIn("outside the first-stage candidate set", correction)
-        self.assertIn("copy step and call_index unchanged from the same candidate", correction)
-        self.assertIn("that same change had an effective causal impact", correction)
+        self.assertIn("copy layer, component, step and call_index unchanged from the same candidate", correction)
+        self.assertNotIn("effective causal impact", correction)
         self.assertIn("Use concise Chinese explanations.", correction)
         self.assertNotIn("occurrences", correction)
         self.assertNotIn("Preserve your judgment", correction)
@@ -649,15 +668,18 @@ class TwoStageTest(unittest.TestCase):
                 self.assertNotIn("assignment_id", archived)
                 self.assertNotIn("role_assignment", archived)
 
-    def test_full_profile_prompt_tracks_the_actual_menu_even_without_artifacts(self):
+    def save_ledger(self, ledger):
         log = self.root / "tool_events.json"
-        ledger = json.loads(log.read_text())
-        for event in ledger["events"]:
-            event["artifacts"] = []
         save(log, ledger)
         meta = self.root / "task_public.json"
         save(meta, dict(json.loads(meta.read_text()),
                         tool_events_sha256=hashlib.sha256(log.read_bytes()).hexdigest()))
+
+    def test_full_profile_prompt_tracks_the_actual_menu_even_without_artifacts(self):
+        ledger = json.loads((self.root / "tool_events.json").read_text())
+        for event in ledger["events"]:
+            event["artifacts"] = []
+        self.save_ledger(ledger)
         self.audit(report(MODEL), reply(MODEL))
         for stage, call in zip(("local", "judge"), self.calls):
             self.assertEqual([tool["function"]["name"] for tool in call["tools"]], ["read_material"])
@@ -684,9 +706,9 @@ class TwoStageTest(unittest.TestCase):
                                            views={case: self.root for case in cases})
         self.assertEqual(errors, 2)
         manifest = json.loads((directory / "manifest.json").read_text())
-        self.assertEqual(manifest["two_stage"]["policy"], "flat_events_v4")
+        self.assertEqual(manifest["two_stage"]["policy"], "flat_events_v5")
         self.assertEqual(manifest["two_stage"]["prompt_layout"], "six_sections_v1")
-        self.assertEqual(manifest["prompt_layout"], "concise_v1")
+        self.assertEqual(manifest["prompt_layout"], "six_sections_v1")
         self.assertEqual(manifest["max_read_calls"], MAX_READ_CALLS)
         self.assertEqual(manifest["two_stage"]["local_max_reads"], LOCAL_READS)
         self.assertEqual(manifest["two_stage"]["judge_max_reads"], JUDGE_READS)
@@ -702,7 +724,7 @@ class TwoStageTest(unittest.TestCase):
         self.assertEqual(rows[1]["stage_reports"][0]["candidates"], [])
         self.assertEqual(rows[1]["abstention_reason"], "no_local_candidates")
 
-    def test_mixed_run_keeps_all_at_once_v9_and_two_stage_v10_separate(self):
+    def test_mixed_run_uses_v11_for_both_methods(self):
         client = Mock(provider="offline", call_count=3, usage={})
         client.complete.side_effect = [reply(TOOL), report(TOOL), reply(TOOL)]
         with redirect_stdout(io.StringIO()):
@@ -711,10 +733,12 @@ class TwoStageTest(unittest.TestCase):
                                            views={"case": self.root})
         self.assertEqual(errors, 0)
         meta = json.loads((directory / "manifest.json").read_text())
-        self.assertEqual(meta["all_at_once"]["prompt_version"], "v9")
-        self.assertEqual(meta["all_at_once"]["prompt_baseline"], "all_at_once_trace_fields_v6")
-        self.assertEqual(meta["two_stage"]["prompt_version"], "v10")
-        self.assertEqual(meta["two_stage"]["prompt_baseline"], "two_stage_v10")
+        self.assertEqual(meta["prompt_version"], "v11")
+        self.assertEqual(meta["prompt_layout"], "six_sections_v1")
+        self.assertEqual(meta["all_at_once"]["prompt_version"], "v11")
+        self.assertEqual(meta["all_at_once"]["prompt_baseline"], "all_at_once_v11")
+        self.assertEqual(meta["two_stage"]["prompt_version"], "v11")
+        self.assertEqual(meta["two_stage"]["prompt_baseline"], "two_stage_v11")
         first, local, judge = [c.kwargs["messages"] for c in client.complete.call_args_list]
         trace = json.loads(first[1]["content"])
         self.assertEqual(local[1], first[1])
@@ -733,7 +757,7 @@ class TwoStageTest(unittest.TestCase):
                      explanation="Test.", counterfactual="Test.", earliest_reason="Test.")
         client = Mock(provider="offline", usage={})
         client.call_count = 0
-        client.complete.side_effect = [report(CHANGE), note(origin=effective, evidence=["step 4"])]
+        client.complete.side_effect = [report(effective), note(origin=effective, evidence=["step 4"])]
         with redirect_stdout(io.StringIO()):
             directory, errors = run_audits(self.root, ["case"], ["two_stage"], model="offline",
                                            make_client=lambda *_: client, persist=True, views={"case": self.root})
@@ -743,22 +767,33 @@ class TwoStageTest(unittest.TestCase):
         path = directory / "predictions.jsonl"
         row = json.loads(path.read_text())
         self.assertEqual(row["changed_at_step"], 2)
-        for invalid in (dict(row, changed_at_step=3), dict(row, origin=MODEL),
+        boundary_only = dict(row, stage_reports=[{"candidates": [finding(CHANGE)], "read_calls": 0}])
+        for invalid in (boundary_only, dict(row, changed_at_step=5), dict(row, changed_at_step=True),
+                        dict(row, origin=MODEL), dict(row, origin=dict(CHANGE, step=3)),
                         dict(row, stage_reports=[]), dict(row, stage_reports=[{"candidates": []}])):
             path.write_text(json.dumps(invalid) + "\n")
             with self.assertRaises(ValueError):
                 analyze(self.root, directory.name, [label])
         # Keep the saved format tied to the policy recorded at run time.
+        manifest = json.loads((directory / "manifest.json").read_text())
+        manifest["prompt_version"] = "v10"
+        manifest["two_stage"].update(prompt_version="v10", policy="flat_events_v4")
+        save(directory / "manifest.json", manifest)
+        path.write_text(json.dumps(boundary_only) + "\n")
+        _, historical = analyze(self.root, directory.name, [label])
+        self.assertEqual(historical["methods"]["two_stage"]["all"]["origin_accuracy"], 1)
+        path.write_text(json.dumps(dict(boundary_only, changed_at_step=3)) + "\n")
+        with self.assertRaises(ValueError):
+            analyze(self.root, directory.name, [label])
         grouped = dict(row, stage_reports=[{"candidates": [archived_group(CHANGE)], "read_calls": 0}])
         path.write_text(json.dumps(grouped) + "\n")
         with self.assertRaises(ValueError):
             analyze(self.root, directory.name, [label])
-        manifest = json.loads((directory / "manifest.json").read_text())
         manifest["two_stage"]["policy"] = "grouped_occurrences_v3"
         save(directory / "manifest.json", manifest)
         _, historical = analyze(self.root, directory.name, [label])
         self.assertEqual(historical["methods"]["two_stage"]["all"]["origin_accuracy"], 1)
-        path.write_text(json.dumps(row) + "\n")
+        path.write_text(json.dumps(boundary_only) + "\n")
         with self.assertRaises(ValueError):
             analyze(self.root, directory.name, [label])
         manifest["two_stage"]["policy"] = "candidate_constrained_v2"

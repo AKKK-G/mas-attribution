@@ -1,4 +1,0 @@
-{
-  "tool_limits": "The tool descriptions specify the scope of inspection and available\ncomputations. Some results cover only the requested portion of the data.\nYou cannot execute arbitrary code or SQL queries.",
-  "evidence_rule": "Base your judgments solely on available evidence. Consider each\n   source, the conditions under which the evidence was produced,\n   and the conclusions it supports.\n\n   Do not fabricate facts or treat unsupported conjectures as\n   established facts. Information accessible to the auditor does not\n   establish that an agent had access to it during execution."
-}

@@ -15,7 +15,8 @@ from .audit_protocol import (ALL_AT_ONCE, AUDIT_METHODS, AUDIT_PROMPT_LAYOUT, AU
                              JUDGE_READS, LAYERS, LOCAL_OUTPUT_TOKENS, LOCAL_READS, LOCAL_RETRY_OUTPUT_TOKENS,
                              MAX_FORMAT_RETRIES, MAX_LENGTH_RETRIES, MAX_READ_CALLS,
                              OUTPUT_TOKENS, RETRY_OUTPUT_TOKENS, SPECIALIST_READS, STEP_METHODS,
-                             OUTPUT_LIMIT_POLICY, SIX_SECTION_BASELINE, SIX_SECTION_LAYOUT, TERMINAL_REPORT_METHODS,
+                             OUTPUT_LIMIT_POLICY, SIX_SECTION_BASELINE, SIX_SECTION_LAYOUT, SIX_SECTION_PROMPT_VERSION,
+                             TERMINAL_REPORT_METHODS,
                              TERMINAL_REPORT_POLICY, TRACE_ENCODING, TRACE_GUIDE_VERSION, TWO_STAGE, TWO_STAGE_POLICY,
                              TWO_STAGE_BASELINE, TWO_STAGE_PROMPT_LAYOUT, TWO_STAGE_PROMPT_VERSION, terminal_report)
 from .auditors import METHODS, PROFILES, _json, predict
@@ -171,9 +172,11 @@ def _predict(root, ids, methods, model, make_client, target, persist, legacy_too
     directory.mkdir(mode=0o700, parents=True)
     read_budget = MAX_READ_CALLS if profile != "interaction" and set(methods) != {"last_agent"} else 0
     shared = {"report_policy": TERMINAL_REPORT_POLICY, "allow_preface": True}
+    prompted = set(methods) - {"last_agent"}
+    six_sections = bool(prompted) and prompted.issubset(TERMINAL_REPORT_METHODS)
     layouts = {ALL_AT_ONCE: {**shared, "prompt_layout": SIX_SECTION_LAYOUT,
                              "prompt_baseline": SIX_SECTION_BASELINE,
-                             "prompt_version": AUDIT_PROMPT_VERSION}} if ALL_AT_ONCE in methods else {}
+                             "prompt_version": SIX_SECTION_PROMPT_VERSION}} if ALL_AT_ONCE in methods else {}
     source = {"dataset": dataset} if dataset is not None else {}
     if make_client is audit_deepseek and set(methods) != {"last_agent"}:
         source["timeout"] = AUDIT_TIMEOUT_SECONDS
@@ -188,9 +191,8 @@ def _predict(root, ids, methods, model, make_client, target, persist, legacy_too
                              "max_format_retries_per_stage": MAX_FORMAT_RETRIES}} if TWO_STAGE in methods else {}
     save(directory / "manifest.json", {"trace_ids": ids, "methods": methods, "model": model, "profile": profile,
                                        **source, **layouts, **two_stage,
-                                       "prompt_version": (TWO_STAGE_PROMPT_VERSION if set(methods) == {TWO_STAGE}
-                                                          else AUDIT_PROMPT_VERSION),
-                                       "prompt_layout": AUDIT_PROMPT_LAYOUT,
+                                       "prompt_version": SIX_SECTION_PROMPT_VERSION if six_sections else AUDIT_PROMPT_VERSION,
+                                       "prompt_layout": SIX_SECTION_LAYOUT if six_sections else AUDIT_PROMPT_LAYOUT,
                                        "read_policy": AUDIT_READ_POLICY if read_budget else None,
                                        "tool_history_policy": AUDIT_TOOL_HISTORY_POLICY if read_budget else None,
                                        "verdict_policy": AUDIT_VERDICT_POLICY,

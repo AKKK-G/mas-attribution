@@ -414,6 +414,7 @@ class AuditMethodsTest(unittest.TestCase):
         self.assertIsNone(manifest["read_policy"])
         self.assertIsNone(manifest["tool_history_policy"])
         self.assertEqual(manifest["prompt_version"], "v9")
+        self.assertEqual(manifest["all_at_once"]["prompt_version"], "v11")
         self.assertEqual(manifest["prompt_layout"], "concise_v1")
         self.assertEqual(manifest["verdict_policy"], "optional_attribution_explanation_v1")
         self.assertEqual((manifest["output_tokens"], manifest["retry_output_tokens"]), (4096, 4096))
