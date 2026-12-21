@@ -15,18 +15,21 @@ from epistemic_mas.tool_contracts import digest, validate_schemas
 from epistemic_mas.tool_log import TERMINAL
 from .audit_arguments import parse_arguments
 from .audit_reads import ReadError
-from .audit_protocol import (ALL_AT_ONCE, AUDIT_METHODS, EARLY_STOP, JUDGE_READS, LAYERS, LOCAL_OUTPUT_TOKENS, LOCAL_READS,
+from .audit_protocol import (ALL_AT_ONCE, AUDIT_METHODS, BINARY_SEARCH_FULL_CONTEXT, BINARY_SEARCH_METHODS,
+                             EARLY_STOP, JUDGE_READS, LAYERS,
+                             LEGACY_TRACE_GUIDE_VERSION, LOCAL_OUTPUT_TOKENS, LOCAL_READS,
                              LOCAL_RETRY_OUTPUT_TOKENS, MAX_FORMAT_RETRIES, MAX_LENGTH_RETRIES, MAX_READ_CALLS,
                              OUTPUT_TOKENS, RETRY_OUTPUT_TOKENS, SPECIALIST_READS, length_retry_prompt,
-                             STEP_METHODS, TERMINAL_REPORT_METHODS, TWO_STAGE,
-                             all_at_once_prompt, audit_definition,
+                             STEP_METHODS, TERMINAL_REPORT_METHODS, TWO_STAGE, TWO_STAGE_POLICY,
+                             all_at_once_prompt, audit_definition, binary_choice, binary_halves,
+                             binary_ranges, binary_search_prompt,
                              canonical_layer, check_candidate_origin, final_output,
                              instruction as stage_instruction, local_error_report, output_reminder,
                              recover_report, reply_hint, response_object, retry_prompt, shared_audit_text, stage_report,
                              terminal_report, two_stage_prompt,
                              trace_guide, verdict_explanation, wire_report)
 from .critical import CRITERION, environment_boundary
-from .events import event_index, event_position, step_unit
+from .events import audit_event_position, event_index, event_position, step_unit
 
 METHODS = ("last_agent", "full_trace", "contract", *AUDIT_METHODS)
 PROFILES = ("interaction", "trace", "full")
@@ -134,7 +137,8 @@ def _interaction(step: dict) -> dict:
     }
 
 
-def _packet(root: Path, steps: list[dict], legacy=None, *, profile: str = "full", unit=None) -> dict:
+def _packet(root: Path, steps: list[dict], legacy=None, *, profile: str = "full", unit=None,
+            window: bool = False) -> dict:
     """Project all permitted fields without clipping, up to the supplied decision boundary."""
     if profile not in PROFILES:
         raise ValueError(f"Unknown audit profile {profile!r}")
@@ -164,8 +168,9 @@ def _packet(root: Path, steps: list[dict], legacy=None, *, profile: str = "full"
         output = step.get("output", {})
         for call in output.get("internal_tool_calls", []):
             artifacts.extend(call.get(k) for k in ("artifact_ref", "result_ref", "run_summary_ref"))
-        for key in ("tool_result_refs", "run_summary_refs"):
-            artifacts.extend(visible.get(key, []))
+        if not window:
+            for key in ("tool_result_refs", "run_summary_refs"):
+                artifacts.extend(visible.get(key, []))
         artifacts.extend(step.get("artifacts_written", []))
         event = dict(step, visible_inputs=visible, output=output)
         if menus is not None:
@@ -203,7 +208,27 @@ def _packet(root: Path, steps: list[dict], legacy=None, *, profile: str = "full"
         if _file(root, "task_public.json") and "tool_events_sha256" in _json(root, "task_public.json"):
             raise ValueError("Missing recorded tool events.")
         packet["frozen_artifacts"] = _legacy_artifacts(root, artifacts)
+    if window:
+        _restrict_window(packet)
     return packet
+
+
+def _restrict_window(packet: dict) -> None:
+    """Restrict a fresh cutoff projection and its read allowlists to the retained steps."""
+    # audit_tool_events already suppressed deliveries and returns after the right edge.
+    ids = {step["step_id"] for step in packet["steps"]}
+    ledger = packet.get("tool_events", {})
+    if "events" in ledger:
+        ledger["events"] = [e for e in ledger["events"] if e["step_id"] in ids]
+    for owner, key in ((packet, "workspace_state"), (ledger, "after_steps")):
+        if owner.get(key):
+            owner[key] = [s for s in owner[key] if s["after_step"] in ids]
+    if "workspaces" in ledger:
+        refs = {ledger["initial_workspace_ref"]}
+        refs.update(e["environment_snapshot"]["workspace_ref"] for e in ledger["events"])
+        refs.update(row["workspace_ref"] for row in ledger.get("after_steps", ()))
+        refs.update(row.get("workspace_ref") for row in packet.get("workspace_state") or ())
+        ledger["workspaces"] = {k: v for k, v in ledger["workspaces"].items() if k in refs}
 
 
 def _unique_object(pairs):
@@ -357,7 +382,7 @@ def _ask(client: Any, instruction: str, packet: dict, access: _ReadAccess, *, de
     reads = bool(access.tools and access.remaining)
     sections = [audit_definition(reads=reads), shared["failure_notice"], shared["evidence_rule"],
                 shared["impact_rule"], shared["safety_rule"]]
-    if guide := trace_guide(profile=profile, trace=trace):
+    if guide := trace_guide(profile=profile, trace=trace, version=LEGACY_TRACE_GUIDE_VERSION):
         sections.append(guide)
     if reads:
         sections.extend([_READS, shared["budget"].format(count=access.remaining)])
@@ -378,6 +403,7 @@ def _complete(client: Any, system: str, packet: dict, access: _ReadAccess, *, de
                {"role": "user", "content": json.dumps(packet, ensure_ascii=False, separators=(",", ":"))}]
     oneapi = getattr(client, "provider", None) == "oneapi"
     allow_preface = method in TERMINAL_REPORT_METHODS
+    choosing_half = method in BINARY_SEARCH_METHODS and "search" in packet
     retries = 0
     while True:
         tools = access.tools if access.remaining and not retries else []
@@ -390,7 +416,10 @@ def _complete(client: Any, system: str, packet: dict, access: _ReadAccess, *, de
             if attempt:
                 # A partial response is neither an action nor history. Keep the
                 # correction local to this retry and preserve the current read menu.
-                messages.append({"role": "user", "content": length_retry_prompt(tools_available=bool(tools))})
+                correction = length_retry_prompt(tools_available=bool(tools))
+                if choosing_half and not tools:
+                    correction = "Your previous response reached the output limit. " + hint
+                messages.append({"role": "user", "content": correction})
             try:
                 answer = client.complete(messages=messages, tools=tools, temperature=0.0,
                                          max_tokens=recovery_tokens if attempt else max_tokens, **options)
@@ -403,7 +432,7 @@ def _complete(client: Any, system: str, packet: dict, access: _ReadAccess, *, de
         if not calls:
             if allow_preface:
                 # A saved response without an extractable report replays as null.
-                text = terminal_report(text) if isinstance(text, str) else None
+                text = terminal_report(text, binary=method in BINARY_SEARCH_METHODS) if isinstance(text, str) else None
             elif not isinstance(text, str) or not text.strip():
                 raise ValueError("Empty auditor response")
             try:
@@ -421,7 +450,8 @@ def _complete(client: Any, system: str, packet: dict, access: _ReadAccess, *, de
                 # discarded prose or granting more lookups on format retries.
                 retries += 1
                 history.append({"role": "assistant", "content": text or ""})
-                history.append({"role": "user", "content": retry_prompt(exc, hint)})
+                # A split has no origin, evidence or explanation fields to correct.
+                history.append({"role": "user", "content": hint if choosing_half else retry_prompt(exc, hint)})
                 continue
         if not tools:
             raise ValueError("Auditor requested an unavailable tool")
@@ -437,7 +467,8 @@ def _complete(client: Any, system: str, packet: dict, access: _ReadAccess, *, de
             history.append({"role": "user", "content": "Read budget exhausted. Complete this stage now. " + reminder})
 
 
-def _decode(text: str | dict, events: dict) -> dict:
+def _decode(text: str | dict, events: dict, *, ledger: dict | None = None) -> dict:
+    """Six-section audits supply their visible ledger, even when it is empty."""
     result = response_object(text)
     if "origin" not in result:
         raise ValueError("Auditor response must contain origin")
@@ -449,13 +480,16 @@ def _decode(text: str | dict, events: dict) -> dict:
     if origin is not None:
         if not isinstance(origin, dict) or not evidence:
             raise ValueError("An attribution requires an origin and evidence")
-        if "call_index" not in origin:
-            raise ValueError("An attribution requires call_index, including null")
-        origin = {key: origin.get(key) for key in ("layer", "component", "step", "call_index")}
-        origin["layer"] = canonical_layer(origin["layer"])
-        event_position(origin, events)
-        if origin["step"] == 0:
-            raise ValueError("An initial data flaw is outside the attribution criterion")
+        origin = dict(origin, layer=canonical_layer(origin.get("layer")))
+        if ledger is not None:
+            audit_event_position(origin, events, ledger)
+            coordinate = "event_id"
+        else:
+            event_position(origin, events)
+            if origin["step"] == 0:
+                raise ValueError("An initial data flaw is outside the attribution criterion")
+            coordinate = "call_index"
+        origin = {key: origin[key] for key in ("layer", "component", "step", coordinate)}
     elif evidence:
         raise ValueError("An abstention requires empty evidence")
     return {"origin": origin, "evidence": evidence, "explanation": explanation}
@@ -479,15 +513,27 @@ def _access(root: Path, profile: str, ledger: dict, limit: int, *, packet: dict 
     return _ReadAccess(root, tools, ledger, limit=limit, packet=packet or {})
 
 
-def _ask_sections(client, stage, evidence, access, *, profile, unit, decode):
+def _ask_sections(client, stage, evidence, access, *, profile, unit, decode, search_method=None):
     """Send one rendered system message with the read menu for this context."""
     options = dict(profile=profile, unit=unit, trace=evidence.get("public_trace", evidence),
                    remaining_reads=access.remaining,
                    tool_names=tuple(t["function"]["name"] for t in access.tools))
-    system = (all_at_once_prompt(**options) if stage == ALL_AT_ONCE
-              else two_stage_prompt(stage, **options))
-    return _complete(client, system, evidence, access, decode=decode, hint=reply_hint(stage),
-                     method=ALL_AT_ONCE if stage == ALL_AT_ONCE else TWO_STAGE,
+    if stage == ALL_AT_ONCE:
+        method, system = ALL_AT_ONCE, all_at_once_prompt(**options)
+    elif search_method is not None:
+        method, system = search_method, binary_search_prompt(stage, method=search_method, **options)
+    else:
+        method, system = TWO_STAGE, two_stage_prompt(stage, **options)
+    if stage == "split":
+        hint = 'Submit only {"half":"left"} or {"half":"right"} for this range.'
+    else:
+        hint = reply_hint(stage)
+        if stage != "local":
+            hint += " Include event_id in origin."
+        if stage == "final":
+            hint += f" The only permitted step is {evidence['selected_step']}."
+    return _complete(client, system, evidence, access, decode=decode, hint=hint,
+                     method=method,
                      max_tokens=LOCAL_OUTPUT_TOKENS if stage == "local" else OUTPUT_TOKENS,
                      recovery_tokens=LOCAL_RETRY_OUTPUT_TOKENS if stage == "local" else RETRY_OUTPUT_TOKENS)
 
@@ -510,8 +556,8 @@ def _two_stage(root, client, packet, events, profile, remaining):
                     final_read_calls=0, read_calls=used)
 
     def parse(text):
-        verdict = _decode(text, events)
-        check_candidate_origin(verdict["origin"], local["candidates"])
+        verdict = _decode(text, events, ledger=ledger)
+        check_candidate_origin(verdict["origin"], local["candidates"], policy=TWO_STAGE_POLICY)
         return verdict
 
     # The two stages have separate caps. Unused profiling reads do not carry over.
@@ -522,16 +568,67 @@ def _two_stage(root, client, packet, events, profile, remaining):
     return dict(verdict, stage_reports=reports, final_read_calls=final_reads, read_calls=used + final_reads)
 
 
+def _binary_search(root, client, method, steps, packet, events, profile, remaining, legacy):
+    """Use the same evidence policy for each split and the single-step attribution."""
+    unit = packet["step_unit"]
+    by_id = {s["step_id"]: s for s in steps}
+    ids = list(by_id)
+    if ids != sorted(ids):
+        raise ValueError("Binary search requires increasing global step IDs")
+    reports = []
+    initial_budget = remaining
+
+    def evidence_for(current):
+        if method == BINARY_SEARCH_FULL_CONTEXT or len(current) == len(by_id):
+            return packet
+        # Rebuild at the right boundary to hide delayed replies, then remove
+        # earlier events and their file permissions. Task documents stay global.
+        view = _packet(root, [by_id[sid] for sid in current], legacy,
+                       profile=profile, unit=unit, window=True)
+        view["spec"] = packet["spec"]
+        return view
+
+    while len(ids) > 1:
+        halves = binary_halves(ids)
+        bounds = binary_ranges(halves)
+        view = evidence_for(ids)
+        access = _access(root, profile, view.get("tool_events", {}), remaining, packet=view)
+        choice = _ask_sections(client, "split", {"public_trace": view, "search": bounds}, access,
+                               profile=profile, unit=unit, decode=binary_choice, search_method=method)
+        reports.append({**bounds, **choice, "read_calls": len(access.observations)})
+        remaining = access.remaining
+        ids = halves[choice["half"]]
+
+    selected = ids[0]
+    view = evidence_for(ids)
+    ledger = view.get("tool_events", {})
+
+    def parse(text):
+        verdict = _decode(text, events, ledger=ledger)
+        if verdict["origin"] is not None and verdict["origin"]["step"] != selected:
+            raise ValueError(f"The final attribution must use selected_step {selected}")
+        return verdict
+
+    final = _access(root, profile, ledger, remaining, packet=view)
+    verdict = _ask_sections(client, "final", {"public_trace": view, "selected_step": selected},
+                            final, profile=profile, unit=unit, decode=parse, search_method=method)
+    return dict(verdict, selected_step=selected, search_step_ids=list(by_id), stage_reports=reports,
+                final_read_calls=len(final.observations), read_calls=initial_budget - final.remaining)
+
+
 def _run_stages(root, client, method, steps, packet, events, *, profile, legacy, unit):
     """Run independent contexts with one shared allowance. Only validated reports carry over."""
     reports = []
     remaining = MAX_READ_CALLS if profile != "interaction" else 0
+    if method in BINARY_SEARCH_METHODS:
+        return _binary_search(root, client, method, steps, packet, events, profile, remaining, legacy)
     if method == TWO_STAGE:
         return _two_stage(root, client, packet, events, profile, remaining)
     if method == ALL_AT_ONCE:
-        access = _access(root, profile, packet.get("tool_events", {}), remaining, packet=packet)
+        ledger = packet.get("tool_events", {})
+        access = _access(root, profile, ledger, remaining, packet=packet)
         verdict = _ask_sections(client, ALL_AT_ONCE, packet, access, profile=profile, unit=unit,
-                                decode=lambda text: _decode(text, events))
+                                decode=lambda text: _decode(text, events, ledger=ledger))
         reads = len(access.observations)
         return dict(verdict, stage_reports=[], final_read_calls=reads, read_calls=reads)
     restrictions = ""
@@ -619,6 +716,8 @@ def predict(audit_dir: Path, method: str, client=None, *, legacy=None, profile: 
     if steps == []:
         if method in AUDIT_METHODS:
             metadata.update(read_calls=0, final_read_calls=0, stage_reports=[])
+        if method in BINARY_SEARCH_METHODS:
+            metadata.update(selected_step=None, search_step_ids=[])
         if method in STEP_METHODS:
             metadata.update(stopped_early=False, stop_step=None, reviewed_steps=0)
         return {**metadata, "origin": None, "evidence": [], "explanation": "没有可供审计的执行步骤。"}

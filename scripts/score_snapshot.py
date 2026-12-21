@@ -1,4 +1,4 @@
-"""Compare saved blind predictions with the frozen review and injection coordinates."""
+"""Score validated audit runs against their own frozen release references."""
 from __future__ import annotations
 
 import argparse
@@ -7,85 +7,82 @@ from pathlib import Path
 
 from research.analysis import _check_three_field_verdict, metrics
 from research.critical import CRITERION
-from research.datasets import SCHEMA, STEP_UNIT, sha256
+from research.datasets import STEP_UNIT
 from research.storage import OUTPUTS, load
+from scripts.score_benchmark import (DATASET, SCOPES, SCOPE_HELP, check_protocol, load_references,
+                                     protocol_rows, score_methods)
 
 
-def _rows(path):
-    with path.open(encoding="utf-8") as stream:
-        for line in stream:
-            record = json.loads(line)
-            _check_protocol(record)
-            yield record
+def _reference(row, field):
+    """Expose both frozen locators to the scorer without rewriting the snapshot."""
+    origin = row[field]
+    if field == "review_label":
+        source, key = row, "review_event_id"
+    else:
+        source, key = row.get("injection_position") or {}, "event_id"
+    return dict(origin, event_id=source[key]) if key in source else origin
 
 
-def _check_protocol(record):
-    if record.get("criterion") != CRITERION or record.get("step_unit") != STEP_UNIT:
-        raise ValueError("Incompatible criterion or step unit.")
-
-
-def score(evaluation: Path, dataset: Path):
-    """Score complete runs or explicitly selected subsets, without invoking an auditor."""
+def score(evaluation: Path, dataset: Path | None = None, *, root=OUTPUTS, scope=None):
+    """Use the saved release, never an arbitrary path supplied by a manifest."""
     audit = load(evaluation / "manifest.json")
-    public_file = dataset / "public/manifest.json"
-    public = load(public_file)
-    private = load(dataset / "private/manifest.json")
-    labels_file = dataset / "private/labels.jsonl"
-    for manifest in (audit, public, private):
-        _check_protocol(manifest)
-    fingerprint = sha256(public_file)
-    if (public["schema"] != SCHEMA or private["schema"] != SCHEMA
-            or private["dataset"] != public["dataset"]
-            or private["public_manifest_sha256"] != fingerprint
-            or audit.get("dataset") != {"name": public["dataset"], "manifest_sha256": fingerprint}
-            or sha256(labels_file) != private["labels_sha256"]):
+    check_protocol(audit)
+    binding = audit.get("dataset")
+    if dataset is None:
+        if not isinstance(binding, dict) or binding.get("name") not in ("mas-162-v1", DATASET):
+            raise ValueError(f"Expected an evaluation bound to mas-162-v1 or {DATASET}.")
+        dataset = root / "datasets" / binding["name"]
+        if dataset.is_symlink() or dataset.parent.is_symlink():
+            raise ValueError("Expected a regular dataset directory.")
+    identity, labels = load_references(dataset)
+    if binding != identity:
         raise ValueError("The evaluation, public dataset and private references do not match.")
-
-    labels = {}
-    for row in _rows(labels_file):
-        tid = row["trace_id"]
-        if tid in labels:
-            raise ValueError(f"Duplicate reference for {tid}.")
-        labels[tid] = row
+    if identity["name"].startswith("mas-326-") and identity["name"] != DATASET:
+        raise ValueError(f"Expected dataset {DATASET}.")
+    if scope is not None and identity["name"] != DATASET:
+        raise ValueError(f"--scope is only available for {DATASET}.")
     ids, methods = audit["trace_ids"], audit["methods"]
-    if (set(labels) != set(public["trace_ids"]) or not ids or not set(ids) <= labels.keys()
+    if (not ids or not set(ids) <= labels.keys()
             or not methods or len(set(ids)) != len(ids) or len(set(methods)) != len(methods)):
         raise ValueError("Invalid evaluation selection or incomplete reference set.")
 
     predictions = {}
-    for row in _rows(evaluation / "predictions.jsonl"):
+    for row in protocol_rows(evaluation / "predictions.jsonl"):
         key = row["method"], row["trace_id"]
         if key in predictions or key[0] not in methods or key[1] not in ids:
             raise ValueError(f"Duplicate or unexpected prediction for {key}.")
         if row["status"] in ("answered", "abstained"):
-            _check_three_field_verdict(row, key)
+            _check_three_field_verdict(row, key, manifest=audit)
         elif row["status"] != "error" or row.get("origin") is not None:
             raise ValueError(f"Invalid prediction status or origin for {key}.")
         predictions[key] = row
     if len(predictions) != len(ids) * len(methods):
         raise ValueError("Missing predictions. Wait for the audit to finish.")
 
+    result = {"evaluation_id": evaluation.name, "dataset": identity, "selected": len(ids),
+              "criterion": CRITERION, "step_unit": STEP_UNIT}
+    if identity["name"] == DATASET:
+        return {**result, **score_methods(labels, methods, ids, predictions, scope or "benchmark")}
+
     results = {}
     for method in methods:
         results[method] = {}
         for field in ("review_label", "injection_label"):
             # Never substitute one reference for the other or promote either to human truth.
-            rows = [dict(predictions[method, tid], gold=labels[tid][field])
+            rows = [dict(predictions[method, tid], gold=_reference(labels[tid], field))
                     for tid in ids if labels[tid][field] is not None]
             results[method][field] = metrics(rows) if rows else {"n": 0}
-    return {"evaluation_id": evaluation.name, "dataset": audit["dataset"], "selected": len(ids),
-            "criterion": CRITERION, "step_unit": STEP_UNIT, "primary_metric": "origin_accuracy",
-            "methods": results}
+    return {**result, "primary_metric": "origin_accuracy", "methods": results}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("evaluation", type=Path, help="Directory printed by ./mas audit --dataset … --save")
-    parser.add_argument("--dataset", type=Path, default=OUTPUTS / "datasets/mas-162-v1",
-                        help="Directory containing public/ and private/")
+    parser.add_argument("--dataset", type=Path, help="Override the release directory containing public/ and private/")
+    parser.add_argument("--scope", choices=SCOPES, help=SCOPE_HELP)
     args = parser.parse_args()
     try:
-        result = score(args.evaluation, args.dataset)
+        result = score(args.evaluation, args.dataset, scope=args.scope)
     except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, indent=2, ensure_ascii=False))

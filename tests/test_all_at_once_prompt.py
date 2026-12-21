@@ -2,14 +2,15 @@
 import hashlib
 import io
 import json
+import re
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock
 
 from research.audit_protocol import (AUDIT_TOOL_HISTORY_POLICY, MAX_READ_CALLS, SIX_SECTION_BASELINE,
-                                     all_at_once_prompt, audit_definition, final_output, output_reminder,
-                                     two_stage_prompt)
+                                     all_at_once_prompt, audit_definition, output_reminder, six_section_output,
+                                     trace_guide, two_stage_prompt)
 from research.auditors import predict
 from research.evaluation import run_audits
 from research.storage import load
@@ -19,41 +20,34 @@ from tests.test_auditors import reply
 
 
 class AllAtOncePromptTest(unittest.TestCase):
-    def test_free_text_limit_applies_only_where_prose_is_allowed(self):
-        for lang, limit, tools, report in (
-            ("en", "1000 characters", "excluding tool arguments", "The JSON object itself is excluded"),
-            ("zh", "1000 个字符", "工具参数不计入", "JSON 对象本身不计入"),
+    def test_legacy_limits_stay_out_of_six_section_prompts(self):
+        for lang, limit, warning in (
+            ("en", "1000 characters", "CRITICAL! You MUST comply with the output length limits!!!"),
+            ("zh", "1000 个字符", "关键！你必须遵循输出长度限制！！！"),
         ):
-            warning = ("CRITICAL! You MUST comply with the output length limits!!!" if lang == "en"
-                       else "关键！你必须遵循输出长度限制！！！")
+            self.assertEqual(audit_definition(lang, version="v12"), audit_definition(lang, version="v11"))
             for readable in (True, False):
                 with self.subTest(lang=lang, reads=readable):
                     strict = output_reminder(lang, reads=readable)
                     self.assertEqual(strict.count(limit), int(readable))
                     self.assertEqual(strict.count(warning), int(readable))
-                    self.assertNotIn(report, strict)
                     options = {"remaining_reads": 60 if readable else 0}
                     for text in (all_at_once_prompt(lang, **options),
                                  two_stage_prompt("local", lang, **options),
                                  two_stage_prompt("judge", lang, **options)):
-                        before, output = text.rsplit("\n# ", 1)
-                        self.assertNotIn(limit, before)
-                        self.assertEqual(output.count(limit), 1 + int(readable))
-                        self.assertEqual(output.count(warning), 1)
-                        self.assertNotIn("{length_warning}", output)
-                        self.assertNotIn("500 characters" if lang == "en" else "500 个字符", output)
-                        self.assertEqual(tools in output, readable)
-                        self.assertIn(report, output)
-                        self.assertEqual(output.split("\n{\n", 1)[1].count(limit), 0)
+                        self.assertNotRegex(text, r"1000|Interaction Requirements|交互要求|native tool_calls|原生工具调用")
+                        self.assertNotRegex(text, r"read_material|read_artifact|Evidence Lookup|查阅证据（")
+                        self.assertNotIn(warning, text)
+                        self.assertNotIn(strict, text)
 
     def test_prompts_match_the_frozen_trace_fields_baseline_at_its_recorded_budget(self):
         root = Path(__file__).resolve().parents[1] / "prompts/audit/baselines" / SIX_SECTION_BASELINE
         manifest = load(root / "manifest.json")
         self.assertEqual(manifest["name"], SIX_SECTION_BASELINE)
-        self.assertEqual(manifest["prompt_prose_limit_chars"], 1000)
+        self.assertNotIn("prompt_prose_limit_chars", manifest)
         self.assertEqual(manifest["max_read_calls"], MAX_READ_CALLS)
-        self.assertEqual(manifest["prompt_version"], "v11")
-        self.assertEqual(manifest["trace_guide"], "trace_fields_v2")
+        self.assertEqual(manifest["prompt_version"], "v13")
+        self.assertEqual(manifest["trace_guide"], "trace_fields_v3")
         self.assertEqual(manifest["tool_history_policy"], AUDIT_TOOL_HISTORY_POLICY)
         for lang in ("en", "zh"):
             with self.subTest(lang=lang):
@@ -61,37 +55,75 @@ class AllAtOncePromptTest(unittest.TestCase):
                 self.assertEqual(hashlib.sha256(expected).hexdigest(), manifest["system_sha256"][lang])
                 self.assertEqual(all_at_once_prompt(lang, remaining_reads=manifest["max_read_calls"]).encode(), expected)
 
-    def test_bilingual_layout_has_both_definitions_and_only_the_final_verdict(self):
-        for lang, first, last in (("en", "LOCAL ERROR", "AUDIT CAPABILITIES"),
-                                  ("zh", "局部错误（Local Error）", "审计能力（Audit Capabilities）")):
+    def test_bilingual_layout_uses_flat_definitions_and_a_single_verdict(self):
+        for lang in ("en", "zh"):
             with self.subTest(lang=lang):
                 prompt = all_at_once_prompt(lang)
                 sections = prompt.split("\n# ")
-                heads = [part.splitlines()[0] for part in sections]
-                self.assertEqual(len(heads), 6)
-                self.assertEqual(heads, [part.splitlines()[0]
-                                         for part in two_stage_prompt("judge", lang).split("\n# ")])
-                source = audit_definition(lang, version="v11")
-                both = source[source.index(first):source.index(last)].strip()
-                self.assertEqual(prompt.count(both), 1)
-                self.assertIn(both, sections[3])
-                self.assertNotRegex(prompt.lower(), r"counterfactual|exogenous conditions|反事实|外生条件")
-                self.assertIn("unauthorized external" if lang == "en" else "未经授权的外部改变", both)
-                self.assertIn("The task ultimately failed." if lang == "en" else "任务最终失败", prompt)
-                read, strict = output_reminder(lang).split("\n2. ")
-                self.assertEqual(prompt.count(read), 1)
-                self.assertIn(read, sections[5])
-                self.assertIn("current conversation" if lang == "en" else "当前对话", read)
-                self.assertIn("does not constitute a report submission" if lang == "en" else "不视为提交报告",
-                              " ".join(read.split()))
-                self.assertNotIn(strict, prompt)
-                intro, schema = final_output(lang).split("\n\n", 1)
-                self.assertNotIn(intro, prompt)
-                self.assertIn("briefly summarize" if lang == "en" else "简要说明判断依据", sections[5])
-                self.assertEqual(prompt.count(schema), 1)
-                self.assertTrue(prompt.endswith(schema))
+                self.assertEqual(len(sections), 6)
+                self.assertEqual([s.splitlines()[0] for s in sections], [
+                    s.splitlines()[0] for s in two_stage_prompt("judge", lang).split("\n# ")])
+                self.assertIn("The task ultimately failed." if lang == "en" else "任务最终失败", sections[1])
+                self.assertIn("earliest" if lang == "en" else "最早发生的关键性错误", sections[1])
+                definition = audit_definition(lang, version="v13")
+                self.assertIn(definition, sections[3])
+                self.assertEqual(definition, audit_definition(lang, version="v13", reads=False))
+                expected = (("capabilities available to an agent at the time", "Role Duties",
+                             "Tool Description", "actual invocation arguments", "unauthorized external",
+                             "affects that decision or its execution result") if lang == "en" else
+                            ("当时可见的信息和可用的能力", "角色职责", "工具描述", "实际调用参数",
+                             "未经授权的外部改变", "对其决策或决策的执行结果产生了实际影响"))
+                for phrase in expected:
+                    self.assertIn(phrase, " ".join(definition.split()))
+                self.assertIn("critical error", sections[3].lower())
+                self.assertIn("causes the task to fail" if lang == "en" else "导致最终任务失败", sections[3])
+                self.assertNotRegex(prompt.lower(), r"local error|局部错误|counterfactual|反事实")
                 self.assertNotRegex(prompt, r'\{[a-z_]+\}|local_error_report|stage_reports|occurrences|"candidates"')
+                self.assertTrue(prompt.endswith(six_section_output(lang)))
                 self.assertNotIn("text_table", prompt)
+
+    def test_full_guide_has_five_shared_semantic_groups(self):
+        fields = (
+            ("steps", "step_id", "assignment_id", "turn_id"),
+            ("visible_inputs", "tools_by_turn", "output"),
+            ("tool_events.events", "event_id", "step_id"),
+            ("dispatch", "return_observed_at_step"),
+            ("environment_snapshot.workspace_ref", "workspace_state", "after_step",
+             "tool_events.workspaces", "tool_events.initial_workspace_ref"),
+        )
+        for lang in ("en", "zh"):
+            with self.subTest(lang=lang):
+                guide = trace_guide(lang)
+                self.assertEqual(re.findall(r"^(\d+)\. ", guide, re.M), list("12345"))
+                groups = re.split(r"^\d+\. ", guide, flags=re.M)[1:]
+                for group, names in zip(groups, fields, strict=True):
+                    for name in names:
+                        self.assertIn(name, group)
+                self.assertIn("produced after that decision" if lang == "en" else "调用结果均在决策后产生",
+                              " ".join(groups[2].split()))
+                self.assertNotRegex(guide, r"tool_schemas|tool_args|tool_return|execution_status|artifacts")
+                for prompt in (all_at_once_prompt(lang), two_stage_prompt("local", lang),
+                               two_stage_prompt("judge", lang)):
+                    self.assertEqual(prompt.split("\n# ")[2].count(guide), 1)
+
+    def test_event_coordinates_are_shared_across_all_profiles(self):
+        for lang in ("en", "zh"):
+            for profile in ("full", "trace", "interaction"):
+                with self.subTest(lang=lang, profile=profile):
+                    single = all_at_once_prompt(lang, profile=profile)
+                    local = two_stage_prompt("local", lang, profile=profile)
+                    judge = two_stage_prompt("judge", lang, profile=profile)
+                    for text in (single, local, judge):
+                        self.assertNotIn("call_index", text)
+                        self.assertIn('"event_id": null', text)
+                        if profile == "interaction":
+                            self.assertIn("Use null for event_id" if lang == "en" else "event_id 填 null", text)
+                    for text in (single, local):
+                        for field in ("tool_events.events", "execution_status", "rejected", "success", "error"):
+                            self.assertIn(field, text)
+                        self.assertIn("For an environment error, use null." if lang == "en" else
+                                      "对于环境错误，填 null。", text)
+                    self.assertNotIn("execution_status", judge)
 
     def test_preview_limits_tool_menu_and_budget_in_both_languages(self):
         self.assertEqual(MAX_READ_CALLS, 120)
@@ -102,16 +134,13 @@ class AllAtOncePromptTest(unittest.TestCase):
                 self.assertEqual(default, all_at_once_prompt(lang, remaining_reads=MAX_READ_CALLS + 1))
                 trace = all_at_once_prompt(lang, profile="trace", remaining_reads=17)
                 self.assertIn("17", trace.split("\n# ")[2])
-                self.assertIn("read_artifact", trace)
-                self.assertNotIn("read_material", trace)
-                restricted = all_at_once_prompt(lang, tool_names=("read_material",))
-                self.assertIn("read_material", restricted)
-                self.assertNotIn("read_artifact", restricted)
-                for options in ({"profile": "interaction"}, {"tool_names": ()}, {"remaining_reads": 0}):
+                self.assertNotIn("workspace_state", trace)
+                self.assertEqual(default, all_at_once_prompt(lang, tool_names=("read_material",)))
+                for options in ({"profile": "interaction"}, {"tool_names": ()}, {"remaining_reads": 0},
+                                {"profile": "trace", "tool_names": ("read_material",)}):
                     no_reads = all_at_once_prompt(lang, **options)
-                    self.assertNotRegex(no_reads, "read_material|read_artifact|native tool_calls|原生工具调用")
-                    self.assertIn("briefly summarize" if lang == "en" else "简要说明判断依据", no_reads)
-                    self.assertTrue(no_reads.endswith(final_output(lang).split("\n\n", 1)[1]))
+                    self.assertNotRegex(no_reads, r"read_material|read_artifact|120|at most|最多可调用")
+                    self.assertTrue(no_reads.endswith(six_section_output(lang)))
                 self.assertIn("assignment_id", default)
                 self.assertNotIn("assignment_id", all_at_once_prompt(lang, unit="role_assignment"))
 
@@ -120,6 +149,17 @@ class AllAtOnceRuntimeTest(unittest.TestCase):
     # Reuse the same public trajectory, workspace versions and indexed file as
     # the two-stage tests so the only variable is the auditing method.
     setUp = fixtures.TwoStageTest.setUp
+
+    def test_legacy_null_verdict_is_still_accepted_in_both_methods(self):
+        for method, answers in (("all_at_once", [reply()]), ("two_stage", [fixtures.report(fixtures.TOOL), reply()])):
+            with self.subTest(method=method):
+                client = Mock(provider="oneapi")
+                client.complete.side_effect = answers
+                result = predict(self.root, method, client)
+                self.assertEqual(client.complete.call_count, len(answers))
+                self.assertIsNone(result["origin"])
+                self.assertEqual(result["evidence"], [])
+                self.assertEqual(result["explanation"], "Insufficient evidence.")
 
     def test_environment_origin_stays_at_reported_use_even_after_an_earlier_change(self):
         client = Mock(provider="offline")
@@ -222,15 +262,16 @@ class AllAtOnceRuntimeTest(unittest.TestCase):
                                            views={"case": self.root})
         self.assertEqual(errors, 0)
         manifest = load(directory / "manifest.json")
-        self.assertEqual(manifest["prompt_version"], "v11")
-        self.assertEqual(manifest["all_at_once"]["prompt_version"], "v11")
+        self.assertEqual(manifest["prompt_version"], "v13")
+        self.assertEqual(manifest["all_at_once"]["prompt_version"], "v13")
+        self.assertNotIn("prompt_prose_limit_chars", manifest["all_at_once"])
         self.assertEqual(manifest["prompt_layout"], "six_sections_v1")
         self.assertEqual(manifest["all_at_once"]["prompt_layout"], "six_sections_v1")
         self.assertEqual(manifest["all_at_once"]["prompt_baseline"], SIX_SECTION_BASELINE)
         self.assertEqual(manifest["all_at_once"]["report_policy"], "terminal_json_v2")
         self.assertEqual(manifest["tool_history_policy"], AUDIT_TOOL_HISTORY_POLICY)
         self.assertTrue(manifest["all_at_once"]["allow_preface"])
-        self.assertEqual(manifest["trace_guide"], "trace_fields_v2")
+        self.assertEqual(manifest["trace_guide"], "trace_fields_v3")
         self.assertEqual(manifest["max_read_calls"], MAX_READ_CALLS)
         first, last = [c.kwargs["messages"] for c in client.complete.call_args_list]
         self.assertEqual(last[:2], first)

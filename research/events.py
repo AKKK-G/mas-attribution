@@ -75,6 +75,48 @@ def event_index(steps: list[dict], *, unit=RAW_UNIT, ledger=None) -> dict:
     return events
 
 
+def audit_event_position(event: dict, events=None, ledger=None) -> None:
+    """Validate an event_id position. Offline report checks may lack the public trace.
+
+    An ID only identifies a request within this trace. All requests in a
+    decision have the same step, including requests rejected before execution.
+    """
+    if not isinstance(event, dict) or "event_id" not in event or "call_index" in event:
+        raise ValueError("An attribution requires event_id (including null) and must omit call_index")
+    layer, component = event.get("layer"), event.get("component")
+    sid, eid = event.get("step"), event["event_id"]
+    if layer not in ("agent", "harness", "environment") or not _text(component):
+        raise ValueError("Invalid layer or empty component")
+    if type(sid) is not int or sid < 1 or (events is not None and sid not in events):
+        raise ValueError("Expected a positive step in the visible trajectory")
+    if layer == "environment":
+        if eid is not None:
+            raise ValueError("For environment errors, event_id MUST be null")
+        return
+    if eid is not None and (type(eid) is not int or eid < 1):
+        raise ValueError("event_id must be a positive integer or null")
+    if layer == "harness" and eid is None:
+        raise ValueError("A harness attribution requires the event_id of an executed tool")
+    if events is None:
+        return
+    actor = events[sid][0]
+    if layer == "agent" and component != actor:
+        raise ValueError(f"Component does not match the acting role at step {sid}")
+    if eid is None:
+        return  # Decision-wide model error or no visible request.
+    rows = [row for row in (ledger or {}).get("events", []) if row.get("event_id") == eid]
+    if len(rows) != 1 or type(rows[0]["event_id"]) is not int:
+        raise ValueError("event_id must identify one visible tool event")
+    row = rows[0]
+    if row.get("step_id") != sid or row.get("agent") != actor:
+        raise ValueError(f"event_id {eid} does not belong to the acting role at step {sid}")
+    if layer == "harness":
+        if row.get("tool_name") != component:
+            raise ValueError(f"Component does not match the tool at event_id {eid}")
+        if row.get("execution_status") not in ("success", "error"):
+            raise ValueError("A rejected or unexecuted request cannot be a harness error")
+
+
 def event_position(event: dict, events: dict) -> tuple:
     """Workspace changes precede calls. Legacy assignments may end in a report."""
     if not isinstance(event, dict) or "call_index" not in event:

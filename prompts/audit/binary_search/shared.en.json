@@ -1,0 +1,15 @@
+{
+  "binary_search": {
+    "full": "public_trace contains the public interaction trace for the current\nrange and the relevant workspace versions.",
+    "trace": "public_trace contains the public interaction trace for the current\nrange without independent workspace snapshots.",
+    "interaction": "public_trace contains only task documents and inter-role messages\nfor the current range."
+  },
+  "binary_search_full_context": {
+    "full": "public_trace contains the complete public interaction trace and\nthe relevant workspace versions.",
+    "trace": "public_trace contains the entire public interaction trace without\nindependent workspace snapshots.",
+    "interaction": "public_trace contains only task documents and inter-role messages\nfrom the entire run."
+  },
+  "context_rule": "Steps outside the range may supply evidence. Choose only between\nsearch.left and search.right.",
+  "hidden_events": "Internal calls are hidden. Use null for event_id.",
+  "budget": "You may use the read-only audit tools to consult additional evidence.\nThe search rounds and final report share a single budget.\nYou have {count} calls remaining."
+}

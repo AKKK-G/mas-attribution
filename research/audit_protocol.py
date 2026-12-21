@@ -7,24 +7,29 @@ from pathlib import Path
 
 from epistemic_mas.decision_steps import STEP_UNIT
 from .critical import CRITERION
-from .events import ENVIRONMENT_INDEX_ERROR, event_position
+from .events import ENVIRONMENT_INDEX_ERROR, audit_event_position, event_position
 
 
 ALL_AT_ONCE = "all_at_once"
 EARLY_STOP = "step_by_step_early_stop"
 STEP_METHODS = ("step_by_step", EARLY_STOP)
 TWO_STAGE = "two_stage"
+BINARY_SEARCH = "binary_search"
+BINARY_SEARCH_FULL_CONTEXT = "binary_search_full_context"
+BINARY_SEARCH_POLICIES = {BINARY_SEARCH: "window_v1", BINARY_SEARCH_FULL_CONTEXT: "full_context_v1"}
+BINARY_SEARCH_METHODS = tuple(BINARY_SEARCH_POLICIES)
 GROUPED_TWO_STAGE_POLICY = "grouped_occurrences_v3"
-TWO_STAGE_POLICY = "flat_events_v5"
+TWO_STAGE_POLICY = "flat_events_v6"
 SIX_SECTION_LAYOUT = "six_sections_v1"
-SIX_SECTION_BASELINE = "all_at_once_v11"
-TWO_STAGE_BASELINE = "two_stage_v11"
-SIX_SECTION_PROMPT_VERSION = "v11"
+SIX_SECTION_PROMPT_VERSION = "v13"
+SIX_SECTION_BASELINE = f"all_at_once_{SIX_SECTION_PROMPT_VERSION}"
+TWO_STAGE_BASELINE = f"two_stage_{SIX_SECTION_PROMPT_VERSION}"
+BINARY_SEARCH_BASELINES = {name: f"{name}_{SIX_SECTION_PROMPT_VERSION}" for name in BINARY_SEARCH_METHODS}
 TWO_STAGE_PROMPT_VERSION = SIX_SECTION_PROMPT_VERSION
 TWO_STAGE_PROMPT_LAYOUT = SIX_SECTION_LAYOUT
-TERMINAL_REPORT_METHODS = (ALL_AT_ONCE, TWO_STAGE)
+TERMINAL_REPORT_METHODS = (ALL_AT_ONCE, TWO_STAGE, *BINARY_SEARCH_METHODS)
 TERMINAL_REPORT_POLICY = "terminal_json_v2"
-AUDIT_METHODS = (ALL_AT_ONCE, *STEP_METHODS, "layer_wise", TWO_STAGE)
+AUDIT_METHODS = (ALL_AT_ONCE, *STEP_METHODS, "layer_wise", TWO_STAGE, *BINARY_SEARCH_METHODS)
 LAYERS = ("agent", "harness", "environment")
 MAX_READ_CALLS = 120
 MAX_FORMAT_RETRIES = 2
@@ -33,7 +38,8 @@ RETRY_OUTPUT_TOKENS = OUTPUT_TOKENS
 LOCAL_RETRY_OUTPUT_TOKENS = 8192
 MAX_LENGTH_RETRIES = 1
 TRACE_ENCODING = "inline"
-TRACE_GUIDE_VERSION = "trace_fields_v2"
+LEGACY_TRACE_GUIDE_VERSION = "trace_fields_v2"
+TRACE_GUIDE_VERSION = "trace_fields_v3"
 OUTPUT_LIMIT_POLICY = "bounded_length_recovery_v1"
 AUDIT_PROMPT_VERSION = "v9"
 AUDIT_PROMPT_LAYOUT = "concise_v1"
@@ -46,44 +52,50 @@ LOCAL_READS = MAX_READ_CALLS // 2
 JUDGE_READS = MAX_READ_CALLS - LOCAL_READS
 LOCAL_OUTPUT_TOKENS = OUTPUT_TOKENS
 _PROMPTS = Path(__file__).resolve().parents[1] / "prompts" / "audit"
+_SIX_SECTION_DIR = _PROMPTS / SIX_SECTION_PROMPT_VERSION
 
 
 def audit_definition(lang: str = "en", *, reads: bool = True, version: str = DEFINITION_VERSION) -> str:
     """Load the definition shared by the auditors of one prompt version."""
     if lang not in ("en", "zh"):
         raise ValueError("Unsupported audit language")
-    if version not in (DEFINITION_VERSION, SIX_SECTION_PROMPT_VERSION):
+    # V12 changes the output coordinates and keeps the V11 error definitions.
+    if version == "v12":
+        version = "v11"
+    if version not in (DEFINITION_VERSION, "v11", SIX_SECTION_PROMPT_VERSION):
         raise ValueError("Unsupported audit definition version")
     text = (_PROMPTS / version / f"definition.{lang}.md").read_text(encoding="utf-8").strip()
-    if not reads:
+    if not reads and version != SIX_SECTION_PROMPT_VERSION:
         # Replace only the closing autonomy note under Audit Capabilities.
         return text.rsplit("\n\n", 1)[0] + "\n\n" + shared_audit_text(lang)["no_reads"]
     return text
 
 
-def shared_audit_text(lang: str = "en") -> dict:
-    """Common evidence and interaction rules for all blind auditors."""
-    if lang not in ("en", "zh"):
-        raise ValueError("Unsupported audit language")
-    return json.loads((_PROMPTS / TWO_STAGE / f"shared.{lang}.json").read_text(encoding="utf-8"))
+def shared_audit_text(lang: str = "en", *, version: str = AUDIT_PROMPT_VERSION) -> dict:
+    """The V9 methods keep their original evidence and interaction rules."""
+    if lang not in ("en", "zh") or version not in (AUDIT_PROMPT_VERSION, SIX_SECTION_PROMPT_VERSION):
+        raise ValueError("Unsupported audit language or prompt version")
+    directory = _SIX_SECTION_DIR if version == SIX_SECTION_PROMPT_VERSION else _PROMPTS / TWO_STAGE
+    return json.loads((directory / f"shared.{lang}.json").read_text(encoding="utf-8"))
 
 
-def _definition_parts(lang: str) -> tuple[str, str, str, str]:
-    """Split the shared identity, definitions and autonomy note without paraphrasing."""
-    local, critical, capabilities = (
-        ("LOCAL ERROR", "CRITICAL ERROR", "AUDIT CAPABILITIES") if lang == "en" else
-        ("局部错误（Local Error）", "关键性错误（Critical Error）", "审计能力（Audit Capabilities）"))
-    source = audit_definition(lang, version=SIX_SECTION_PROMPT_VERSION)
-    start, end, last = [source.index("\n\n" + header + "\n") + 2
-                        for header in (local, critical, capabilities)]
-    if not start < end < last:
-        raise ValueError("Unexpected audit definition sections")
-    return (source[:start].strip(), source[start:end].strip(), source[end:last].strip(),
-            source[last + len(capabilities):].strip())
+def _position_fields(lang, stage, shared):
+    if stage == "judge":
+        return shared["judge_position"]
+    template = (_SIX_SECTION_DIR / f"position.{lang}.md").read_text(encoding="utf-8").strip()
+    return template.replace("{step_rule}", shared[f"{stage}_step"])
+
+
+def six_section_output(lang: str = "en", *, judge: bool = False) -> str:
+    """Final stages share the same JSON. Only the source of the position differs."""
+    shared = shared_audit_text(lang, version=SIX_SECTION_PROMPT_VERSION)
+    position = _position_fields(lang, "judge" if judge else ALL_AT_ONCE, shared)
+    template = (_SIX_SECTION_DIR / f"final_output.{lang}.md").read_text(encoding="utf-8").strip()
+    return template.replace("{position_fields}", position)
 
 
 def trace_guide(lang: str = "en", *, profile: str = "full", unit: str = STEP_UNIT,
-                trace: dict | None = None) -> str:
+                trace: dict | None = None, version: str = TRACE_GUIDE_VERSION) -> str:
     """Describe only the projected public fields at this cutoff. No trace means a schema preview."""
     if lang not in ("en", "zh") or profile not in ("full", "trace", "interaction"):
         raise ValueError("Unknown trace guide language or profile")
@@ -97,13 +109,48 @@ def trace_guide(lang: str = "en", *, profile: str = "full", unit: str = STEP_UNI
     events = ledger.get("events", ())
     step_keys = {key for step in steps for key in step}
     event_keys = {key for event in events for key in event}
-    fields = json.loads((_PROMPTS / f"trace_fields.{lang}.json").read_text(encoding="utf-8"))
+    if version == TRACE_GUIDE_VERSION:
+        fields = shared_audit_text(lang, version=SIX_SECTION_PROMPT_VERSION)["guide"]
+    elif version == LEGACY_TRACE_GUIDE_VERSION:
+        fields = json.loads((_PROMPTS / f"trace_fields.{lang}.json").read_text(encoding="utf-8"))
+    else:
+        raise ValueError("Unknown trace guide version")
     lines = []
 
+    def add(text):
+        if text:
+            if text.endswith("，"):
+                text = text[:-1] + "。"
+            lines.append(f"{len(lines) + 1}. " + text.replace("\n", "\n   "))
+
     def paragraph(**parts):
-        rows = [fields[key] for key, present in parts.items() if present]
-        if rows:
-            lines.append(f"{len(lines) + 1}. " + "\n".join(rows).replace("\n", "\n   "))
+        add("\n".join(fields[key] for key, present in parts.items() if present))
+
+    if version == TRACE_GUIDE_VERSION:
+        # Preserve field visibility for restricted profiles and older evidence.
+        gap = " " if lang == "en" else ""
+        first = fields["decisions" if decision else "steps"]
+        if decision and (preview or {"assignment_id", "turn_id"} <= step_keys):
+            first += gap + fields["turns"]
+        add(first)
+        if profile == "interaction":
+            paragraph(messages=preview or {"visible_inputs", "output"} <= step_keys)
+        else:
+            inputs = fields["inputs"] if preview or "visible_inputs" in step_keys else ""
+            menus = fields["menus"] if preview or "tools_by_turn" in step_keys else ""
+            output = fields["output"] if preview or "output" in step_keys else ""
+            contents = "\n".join(filter(None, (inputs, gap.join(filter(None, (menus, output))))))
+            add(contents)
+            if preview or "events" in ledger:
+                linked = decision and (preview or {"event_id", "step_id"} <= event_keys)
+                paragraph(links=linked, events=not linked, batch=decision)
+            paragraph(observed=preview or "return_observed_at_step" in event_keys)
+            if profile == "full":
+                paragraph(workspace=preview or any("workspace_ref" in e.get("environment_snapshot", {}) for e in events),
+                          state=preview or trace.get("workspace_state"),
+                          versions=preview or "workspaces" in ledger,
+                          initial=preview or "initial_workspace_ref" in ledger)
+        return fields["title"] + "\n\n" + "\n\n".join(lines)
 
     paragraph(decisions=decision, steps=not decision,
               turns=decision and (preview or {"assignment_id", "turn_id"} <= step_keys))
@@ -140,51 +187,63 @@ def two_stage_prompt(stage: str, lang: str = "en", *, profile: str = "full",
 def all_at_once_prompt(lang: str = "en", *, profile: str = "full",
                        tool_names: tuple[str, ...] | None = None, remaining_reads: int | None = None,
                        unit: str = STEP_UNIT, trace: dict | None = None) -> str:
-    """Render a single global decision with both local and causal definitions."""
+    """Render a single attribution task with the flat error taxonomy."""
     if lang not in ("en", "zh"):
         raise ValueError("Unsupported audit language")
     path = _PROMPTS / ("all_at_once.md" if lang == "en" else "all_at_once.zh.md")
     return _six_sections(path, ALL_AT_ONCE, lang, profile, tool_names, remaining_reads, unit, trace)
 
 
+def binary_search_prompt(stage: str, lang: str = "en", *, method: str = BINARY_SEARCH, profile: str = "full",
+                         tool_names: tuple[str, ...] | None = None, remaining_reads: int | None = None,
+                         unit: str = STEP_UNIT, trace: dict | None = None) -> str:
+    """Render a choice between two ranges or the final, step-constrained audit."""
+    if method not in BINARY_SEARCH_METHODS or stage not in ("split", "final") or lang not in ("en", "zh"):
+        raise ValueError("Unknown binary search method, stage or language")
+    path = _PROMPTS / BINARY_SEARCH / f"{stage}.{lang}.md"
+    return _six_sections(path, stage, lang, profile, tool_names, remaining_reads, unit, trace,
+                         search_method=method)
+
+
 def _six_sections(path: Path, stage: str, lang: str, profile: str, tool_names: tuple[str, ...] | None,
-                  remaining_reads: int | None, unit: str, trace: dict | None) -> str:
+                  remaining_reads: int | None, unit: str, trace: dict | None, *, search_method=None) -> str:
     """Render the same definitions and rules wherever the stages have the same duties."""
     template = path.read_text(encoding="utf-8").strip()
-    shared = shared_audit_text(lang)
+    shared = shared_audit_text(lang, version=SIX_SECTION_PROMPT_VERSION)
     if profile not in shared["scope"]:
         raise ValueError("Unknown audit profile")
-    limit = {"local": LOCAL_READS, "judge": JUDGE_READS, ALL_AT_ONCE: MAX_READ_CALLS}[stage]
+    limit = {"local": LOCAL_READS, "judge": JUDGE_READS}.get(stage, MAX_READ_CALLS)
     if remaining_reads is not None:
         if type(remaining_reads) is not int or remaining_reads < 0:
             raise ValueError("Invalid audit read allowance")
         limit = min(limit, remaining_reads)
     allowed = {"full": ("read_material", "read_artifact"),
                "trace": ("read_artifact",), "interaction": ()}[profile]
-    menu = [name for name in allowed if limit and (tool_names is None or name in tool_names)]
-    identity, local, critical, autonomy = _definition_parts(lang)
-    capabilities = [trace_guide(lang, profile=profile, unit=unit, trace=trace)]
-    if menu:
-        lines = [f"{i}. {name}\n   {shared['tools'][name]}" for i, name in enumerate(menu, 1)]
-        capabilities.extend([shared["tool_intro"], "\n\n".join(lines),
-                             shared["budget"].format(count=limit)])
-        capabilities.append(autonomy)
-    else:
-        capabilities.append(shared["no_reads"])
+    can_read = limit and any(tool_names is None or name in tool_names for name in allowed)
+    guide = trace_guide(lang, profile=profile, unit=unit, trace=trace)
+    scope = shared["judge_scope" if stage == "judge" else "scope"][profile]
+    allowance = shared["budget"]
+    if search_method is not None:
+        search = json.loads((path.parent / f"shared.{lang}.json").read_text(encoding="utf-8"))
+        allowance = search["budget"]
+        scope = search[search_method][profile]
+        if stage == "final" and profile == "interaction":
+            scope += "\n" + search["hidden_events"]
+        elif stage == "split" and search_method == BINARY_SEARCH_FULL_CONTEXT:
+            scope += "\n" + search["context_rule"]
+    budget = allowance.format(count=limit) if can_read else shared["no_reads"]
+    safety = shared["safety_rule"]
     parts = {
-        "trace_scope": shared["scope"][profile],
-        "failure_notice": shared["failure_notice"],
-        "audit_capabilities": "\n\n".join(capabilities),
-        "error_definition": {ALL_AT_ONCE: local + "\n\n" + critical, "local": local, "judge": critical}[stage],
-        "evidence_rule": shared["evidence_rule"],
-        "safety_rule": shared["safety_rule"],
-        "interaction_protocol": output_reminder(lang, reads=bool(menu), submission=shared["submission"]),
+        "trace_scope": scope,
+        "audit_capabilities": "\n\n".join(filter(None, (guide, budget))),
+        "safety_rule": safety.replace("\n", "\n   ") if stage == "judge" else safety,
     }
-    if stage in (ALL_AT_ONCE, "judge"):
-        parts["critical_identity"] = identity
-        for key in ("impact_rule", "attribution_note"):
-            parts[key] = shared[key]
-        parts["verdict_schema"] = final_output(lang).split("\n\n", 1)[1]
+    if stage != "judge":
+        parts["error_types"] = audit_definition(lang, version=SIX_SECTION_PROMPT_VERSION)
+    if stage == "local":
+        parts["position_fields"] = _position_fields(lang, stage, shared)
+    elif stage != "split":
+        parts["verdict_schema"] = six_section_output(lang, judge=stage == "judge")
     # Only named references are expanded. JSON examples and inserted text are literal.
     return re.sub(r"\{([a-z_]+)\}", lambda match: parts[match[1]], template)
 
@@ -239,6 +298,8 @@ def instruction(stage: str) -> str:
     """Stage selection is internal. Model outputs never select a prompt file."""
     if stage == ALL_AT_ONCE:
         return all_at_once_prompt()
+    if stage in BINARY_SEARCH_METHODS:
+        return binary_search_prompt("split", method=stage)
     parts = ("step_by_step", stage) if stage == EARLY_STOP else (stage,)
     text = "\n\n".join((_PROMPTS / f"{part}.md").read_text(encoding="utf-8").strip() for part in parts)
     if stage == EARLY_STOP:
@@ -264,6 +325,25 @@ def response_object(text: str | dict) -> dict:
     if not isinstance(answer, dict) or answer.get("criterion", CRITERION) != CRITERION:
         raise ValueError("Expected a JSON object using the current attribution criterion")
     return answer
+
+
+def binary_halves(ids: list[int]) -> dict[str, list[int]]:
+    """Bisect in trajectory order. Never split the events of one model decision."""
+    if len(ids) < 2:
+        raise ValueError("A binary choice requires at least two steps")
+    mid = (len(ids) + 1) // 2
+    return {"left": ids[:mid], "right": ids[mid:]}
+
+
+def binary_ranges(halves: dict[str, list[int]]) -> dict[str, list[int]]:
+    return {name: [ids[0], ids[-1]] for name, ids in halves.items()}
+
+
+def binary_choice(text: str | dict) -> dict:
+    choice = response_object(text)
+    if set(choice) != {"half"} or choice["half"] not in ("left", "right"):
+        raise ValueError("Expected only the field half with value left or right")
+    return choice
 
 
 def output_reminder(lang: str = "en", *, reads: bool = True, submission: str | None = None) -> str:
@@ -301,8 +381,8 @@ _NEXT_OBJECT = re.compile(r'\s*\{')
 _REPORT_DECODER = json.JSONDecoder(object_pairs_hook=_unique_keys, parse_constant=_invalid_constant)
 
 
-def terminal_report(text: str) -> str | None:
-    """Extract the final report verbatim for both six-section auditors.
+def terminal_report(text: str, *, binary: bool = False) -> str | None:
+    """Extract the final report verbatim for six-section auditors.
 
     Skip quoted data as whole objects, never select a nested object or fall
     back to an earlier answer. A draft verdict may repeat the same position,
@@ -323,7 +403,8 @@ def terminal_report(text: str) -> str | None:
             # An inline code example such as {"key": [value]} is not a report.
             # Do not look inside broken wrappers for an apparent final object.
             snippet = _SIMPLE_SNIPPET.match(text, start.start())
-            if not snippet or re.search(r'"(?:origin|candidates)"\s*:', snippet[0]):
+            if (not snippet or re.search(r'"(?:origin|candidates)"\s*:', snippet[0])
+                    or binary and re.search(r'"half"\s*:', snippet[0])):
                 return None
             offset = snippet.end()
             continue
@@ -343,7 +424,7 @@ def terminal_report(text: str) -> str | None:
             if draft is not None and "origin" not in obj:
                 return None
             return text[start.start():end]
-        if "candidates" in obj or _NEXT_OBJECT.match(text, end):
+        if "candidates" in obj or (binary and "half" in obj) or _NEXT_OBJECT.match(text, end):
             return None
         if "origin" in obj:
             draft = obj
@@ -385,9 +466,10 @@ def recover_report(text: str) -> str:
 def reply_hint(stage: str, step=None) -> str:
     """Field reminders for a rejected submission only."""
     if stage == "local":
-        return ("Each entry in candidates must directly contain layer, component, step, call_index, "
+        return ("Each entry in candidates must directly contain layer, component, step, event_id, "
                 "violation, and evidence. Record violations at different positions separately. "
-                "Record the same deviation at the same position only once.")
+                "Record the same error at the same position once, combining its manifestations, "
+                "explanations and supporting evidence.")
     if stage in STEP_METHODS:
         fields = "candidates, updates, and early_verdict" if stage == EARLY_STOP else "candidates and updates"
         extra = " Set early_verdict to null to continue the review." if stage == EARLY_STOP else ""
@@ -409,8 +491,8 @@ def retry_prompt(error: ValueError, hint: str) -> str:
     """English correction for the current stage, without rewriting the previous report."""
     if isinstance(error, CandidateSelectionError):
         correction = ("The selected position is outside the first-stage candidate set. "
-                      "For all layers, copy layer, component, step and call_index unchanged from the same candidate. "
-                      "For environment errors, call_index must be null.")
+                      "For all layers, copy layer, component, step and event_id unchanged from the same candidate. "
+                      "For environment errors, event_id must be null.")
     else:
         reason = "Expected a single JSON object" if isinstance(error, json.JSONDecodeError) else str(error)
         correction = (f"Report validation failed ({reason}). Preserve your judgment and evidence. "
@@ -454,20 +536,23 @@ def stage_report(text: str, events: dict, *, layer: str | None = None, step: int
     return {**report, "candidates": _candidates(answer["candidates"], events, layer=layer, step=step)}
 
 
-def _candidates(items, events, *, layer=None, step=None, require_impact=True):
+def _candidates(items, events, *, layer=None, step=None, require_impact=True,
+                coordinate="call_index", ledger=None):
     candidates = []
     for item in items:
-        if not isinstance(item, dict) or "call_index" not in item:
-            raise ValueError("Each candidate needs a call_index, including null")
+        if not isinstance(item, dict) or coordinate not in item:
+            raise ValueError(f"Each candidate needs {coordinate}, including null")
         source = canonical_layer(item.get("layer", layer))
         if source not in LAYERS or (layer is not None and source != layer):
             raise ValueError("Candidate has an invalid or inconsistent layer")
-        position = {key: item.get(key) for key in ("component", "step", "call_index")}
+        position = {key: item.get(key) for key in ("component", "step", coordinate)}
         position["layer"] = source
         sid = position["step"]
         if type(sid) is not int or sid < 1 or (step is not None and sid > step):
             raise ValueError("Candidate is outside the visible decision prefix")
-        if events is not None:
+        if coordinate == "event_id":
+            audit_event_position(position, events, ledger)
+        elif events is not None:
             event_position(position, events)
         evidence = item.get("evidence")
         if (not isinstance(evidence, list) or not evidence or not all(map(_nonempty, evidence))
@@ -482,21 +567,26 @@ def _candidates(items, events, *, layer=None, step=None, require_impact=True):
     return candidates
 
 
-def flat_candidates(items, *, events=None, ledger=None):
+def flat_candidates(items, *, events=None, ledger=None, policy=TWO_STAGE_POLICY):
     """One position per candidate. Only structurally identical violations can be detected here."""
     from .critical import environment_boundary
     if not isinstance(items, list):
         raise ValueError("Expected a candidates array")
-    fields = {"layer", "component", "step", "call_index", "violation", "evidence"}
+    if policy not in (TWO_STAGE_POLICY, "flat_events_v5", "flat_events_v4"):
+        raise ValueError("Unknown flat candidate policy")
+    coordinate = "event_id" if policy == TWO_STAGE_POLICY else "call_index"
+    fields = {"layer", "component", "step", coordinate, "violation", "evidence"}
     for item in items:
         if not isinstance(item, dict) or set(item) != fields:
-            raise ValueError("Each candidate needs layer, component, step, call_index, violation and evidence")
+            raise ValueError(f"Each candidate needs layer, component, step, {coordinate}, violation and evidence")
+        if coordinate == "event_id":
+            continue  # audit_event_position checks these fields even without a trace.
         idx = item["call_index"]
         if item["layer"] == "environment" and idx is not None:
             raise ValueError(ENVIRONMENT_INDEX_ERROR)
         if not _nonempty(item["component"]) or (idx is not None and (type(idx) is not int or idx < 0)):
             raise ValueError("Invalid candidate component or call_index")
-    result = _candidates(items, events, require_impact=False)
+    result = _candidates(items, events, require_impact=False, coordinate=coordinate, ledger=ledger)
     seen = set()
     for candidate in result:
         layer, name, sid = candidate["layer"], candidate["component"], candidate["step"]
@@ -507,7 +597,7 @@ def flat_candidates(items, *, events=None, ledger=None):
         # Parallel calls share the workspace. Combine uses of one file within a
         # decision, keeping uses at different decisions separate.
         deviation = None if layer == "environment" else " ".join(candidate["violation"].split())
-        key = (layer, name, sid, candidate["call_index"], deviation)
+        key = (layer, name, sid, candidate[coordinate], deviation)
         if key in seen:
             raise ValueError("Duplicate violation at the same position. Combine the evidence in one candidate")
         seen.add(key)
@@ -566,10 +656,10 @@ def grouped_candidates(items, *, events=None, ledger=None):
     return result
 
 
-def local_error_report(text, events, ledger):
+def local_error_report(text, events, ledger, *, policy=TWO_STAGE_POLICY):
     """Accept only flat events for a new handoff, leaving archived reports intact."""
     items = response_object(text).get("candidates")
-    return {"candidates": flat_candidates(items, events=events, ledger=ledger)}
+    return {"candidates": flat_candidates(items, events=events, ledger=ledger, policy=policy)}
 
 
 class CandidateSelectionError(ValueError):
@@ -580,6 +670,14 @@ def check_candidate_origin(origin, candidates, *, changed_at_step=None, policy=N
     """Match all four coordinates. Archived callers may supply a legacy change boundary."""
     if origin is None:
         return
+    # Unversioned historical callers used call_index and the change boundary.
+    if policy is None and "event_id" in origin:
+        policy = TWO_STAGE_POLICY
+    coordinate = "event_id" if policy == TWO_STAGE_POLICY else "call_index"
+    if coordinate not in origin:
+        raise CandidateSelectionError(f"Missing {coordinate} in the selected position")
+    if coordinate == "event_id":
+        audit_event_position(dict(origin, layer=canonical_layer(origin.get("layer"))))
     layer = canonical_layer(origin["layer"])
     step = origin["step"]
     if changed_at_step is not None:
@@ -587,19 +685,19 @@ def check_candidate_origin(origin, candidates, *, changed_at_step=None, policy=N
             raise CandidateSelectionError("Invalid environment change boundary")
         # Older reports recorded an onset, and older analysis scripts passed
         # changed_at_step without a policy. Current reports record the affected use.
-        if policy != TWO_STAGE_POLICY:
+        if policy not in (TWO_STAGE_POLICY, "flat_events_v5"):
             step = changed_at_step
     for candidate in candidates:
         if (not isinstance(candidate, dict) or canonical_layer(candidate.get("layer")) != layer
                 or candidate.get("component") != origin["component"]):
             continue
         # Only historical v3 reports group several positions in one candidate.
-        positions = candidate.get("occurrences", [candidate])
+        positions = [candidate] if coordinate == "event_id" else candidate.get("occurrences", [candidate])
         if not isinstance(positions, list):
             continue
         for pos in positions:
             if (isinstance(pos, dict) and type(pos.get("step")) is int and pos["step"] == step
-                    and "call_index" in pos and type(pos["call_index"]) is type(origin["call_index"])
-                    and pos["call_index"] == origin["call_index"]):
+                    and coordinate in pos and type(pos[coordinate]) is type(origin[coordinate])
+                    and pos[coordinate] == origin[coordinate]):
                 return
     raise CandidateSelectionError("The selected event is outside the local error report")

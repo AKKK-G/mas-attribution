@@ -9,8 +9,9 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from epistemic_mas.tool_contracts import current_schemas, digest
-from research.audit_protocol import (MAX_READ_CALLS, SPECIALIST_READS, all_at_once_prompt,
-                                     final_output, recover_report)
+from research.audit_protocol import (BINARY_SEARCH_METHODS, BINARY_SEARCH_POLICIES, MAX_READ_CALLS,
+                                     SPECIALIST_READS, all_at_once_prompt, final_output, recover_report,
+                                     six_section_output)
 from research.auditors import predict
 from research.critical import CRITERION
 from research.evaluation import audit_request_budget, run_audits
@@ -29,7 +30,9 @@ def candidate(**changes):
 
 
 def verdict(**changes):
-    origin = dict(layer="agent", component="orchestrator", step=1, call_index=None)
+    origin = dict(layer="agent", component="orchestrator", step=1)
+    if "event_id" not in changes:
+        origin["call_index"] = None
     return json.loads(reply({**origin, **changes})["content"])
 
 
@@ -43,13 +46,47 @@ def reads(ref, n):
 
 class AuditMethodsTest(unittest.TestCase):
     def test_network_attempts_allow_for_retries_and_long_stepwise_traces(self):
-        for method in ("all_at_once", "two_stage", "contract", "full_trace", "layer_wise"):
+        for method in ("all_at_once", "two_stage", "contract", "full_trace", "layer_wise", *BINARY_SEARCH_METHODS):
             self.assertEqual(audit_request_budget(method, 100, MAX_READ_CALLS), 240)
         for method in ("step_by_step", "step_by_step_early_stop"):
             self.assertEqual(audit_request_budget(method, 10, MAX_READ_CALLS), 240)
             self.assertEqual(audit_request_budget(method, 100, MAX_READ_CALLS), 120 + 101 * 3 + 3)
         self.assertEqual(audit_request_budget("all_at_once", 10, 0), 7)
         self.assertEqual(audit_request_budget("two_stage", 10, 0), 9)
+        for method in BINARY_SEARCH_METHODS:
+            for steps, budget in ((1, 7), (2, 9), (4, 12), (5, 15), (8, 15), (9, 18)):
+                with self.subTest(method=method, steps=steps):
+                    self.assertEqual(audit_request_budget(method, steps, 0), budget)
+
+    def test_binary_search_manifest_keeps_its_version_and_shared_budget_in_mixed_runs(self):
+        self.client.call_count = 0
+        self.client.usage = {}
+        self.assertEqual(BINARY_SEARCH_POLICIES, {
+            "binary_search": "window_v1", "binary_search_full_context": "full_context_v1"})
+        for profile, methods, version, reads in (
+            ("full", list(BINARY_SEARCH_METHODS), "v13", MAX_READ_CALLS),
+            ("interaction", [*BINARY_SEARCH_METHODS, "step_by_step"], "v9", 0),
+        ):
+            with self.subTest(profile=profile), redirect_stdout(io.StringIO()):
+                with patch("research.evaluation.predict", return_value={"criterion": CRITERION, "origin": None}):
+                    directory, errors = run_audits(self.root, ["case"], methods, model="offline",
+                                                   make_client=lambda *args: self.client, persist=True,
+                                                   profile=profile, views={"case": self.root})
+                self.assertEqual(errors, 0)
+                manifest = json.loads((directory / "manifest.json").read_text())
+                self.assertEqual(manifest["prompt_version"], version)
+                self.assertEqual(manifest["max_read_calls"], reads)
+                for method in BINARY_SEARCH_METHODS:
+                    binary = manifest[method]
+                    self.assertEqual(binary["prompt_version"], "v13")
+                    self.assertEqual(binary["prompt_layout"], "six_sections_v1")
+                    self.assertEqual(binary["prompt_baseline"], f"{method}_v13")
+                    self.assertEqual(binary["trace_guide"], "trace_fields_v3")
+                    self.assertEqual(binary["report_policy"], "terminal_json_v2")
+                    self.assertEqual(binary["policy"], BINARY_SEARCH_POLICIES[method])
+                    self.assertTrue(binary["allow_preface"])
+                    self.assertEqual(binary["max_read_calls"], reads)
+                    self.assertTrue(binary["transfer_unused_reads"])
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -123,7 +160,7 @@ class AuditMethodsTest(unittest.TestCase):
                     self.assertNotIn("earliest_reason", message["content"])
                     self.assertNotIn("agent|harness|environment", message["content"])
         if not result.get("stopped_early"):
-            schema = final_output().split("\n\n", 1)[1] if method == "all_at_once" else final_output()
+            schema = six_section_output().split("\n\n", 1)[1] if method == "all_at_once" else final_output()
             self.assertIn(schema, self.calls[-1]["messages"][0]["content"])
         return result
 
@@ -177,11 +214,11 @@ class AuditMethodsTest(unittest.TestCase):
 
     def test_valid_attribution_with_missing_explanation_needs_no_retry(self):
         self.client.provider = "oneapi"
-        body = verdict(layer="model")
+        body = verdict(layer="model", event_id=1)
         del body["explanation"]
         result = self.audit("all_at_once", [note(**body)])
         self.assertEqual(len(self.calls), 1)
-        self.assertEqual(result["origin"], verdict()["origin"])
+        self.assertEqual(result["origin"], verdict(event_id=1)["origin"])
         self.assertEqual(result["evidence"], body["evidence"])
         self.assertIsNone(result["explanation"])
 
@@ -208,11 +245,13 @@ class AuditMethodsTest(unittest.TestCase):
         (self.root / "spec/task_spec.txt").write_text("请计算总额。")
         step = note(candidates=[], updates="未发现新的错误。", early_verdict=None)
         local = candidate(layer="model", violation="遗漏需求。", evidence=["步骤一"])
-        del local["impact"]
+        del local["impact"], local["call_index"]
+        local["event_id"] = 1
+        event_final = note(**dict(verdict(layer="model", event_id=1), explanation="遗漏总额要求。"))
         final = note(**dict(verdict(layer="model"), explanation="遗漏总额要求。"))
         cases = {
-            "all_at_once": [final],
-            "two_stage": [note(candidates=[local]), final],
+            "all_at_once": [event_final],
+            "two_stage": [note(candidates=[local]), event_final],
             "step_by_step": [step] * 3 + [final],
             "step_by_step_early_stop": [step] * 3 + [final],
             "layer_wise": [note(layer=name, candidates=[]) for name in ("model", "harness", "environment")] + [final],
@@ -248,10 +287,10 @@ class AuditMethodsTest(unittest.TestCase):
 
     def test_unique_terminal_json_after_format_retries_keeps_original_coordinates(self):
         self.client.provider = "oneapi"
-        raw = dict(verdict(layer="model"), evidence="event 1")
+        raw = dict(verdict(layer="model", event_id=1), evidence="event 1")
         response = {"content": "Here is my answer.\n```json\n" + json.dumps(raw) + "\n```"}
         result = self.audit("all_at_once", [response] * 3)
-        self.assertEqual(result["origin"], verdict()["origin"])
+        self.assertEqual(result["origin"], verdict(event_id=1)["origin"])
         self.assertEqual(result["evidence"], ["event 1"])
         self.assertEqual(len(self.calls), 3)
         for text in ('{"origin":null} {"origin":null}', '{"origin":null,"origin":{}}',
@@ -414,7 +453,9 @@ class AuditMethodsTest(unittest.TestCase):
         self.assertIsNone(manifest["read_policy"])
         self.assertIsNone(manifest["tool_history_policy"])
         self.assertEqual(manifest["prompt_version"], "v9")
-        self.assertEqual(manifest["all_at_once"]["prompt_version"], "v11")
+        self.assertEqual(manifest["trace_guide"], "trace_fields_v2")
+        self.assertEqual(manifest["all_at_once"]["prompt_version"], "v13")
+        self.assertEqual(manifest["all_at_once"]["trace_guide"], "trace_fields_v3")
         self.assertEqual(manifest["prompt_layout"], "concise_v1")
         self.assertEqual(manifest["verdict_policy"], "optional_attribution_explanation_v1")
         self.assertEqual((manifest["output_tokens"], manifest["retry_output_tokens"]), (4096, 4096))

@@ -1,4 +1,4 @@
-"""Run three-role tasks or audit frozen failures in the MAS-162 release."""
+"""Run three-role tasks or audit frozen MAS failures."""
 from __future__ import annotations
 
 import argparse
@@ -9,11 +9,10 @@ from pathlib import Path
 from epistemic_mas.llm_client import DEFAULT_MAX_CALLS
 from epistemic_mas.prompts import ROLES, load_prompts
 from epistemic_mas.tool_contracts import current_schemas
+from scripts.score_benchmark import DATASET, SCOPES, SCOPE_HELP
 from .auditors import METHODS, PROFILES
 from .datasets import dataset_views
 from .storage import OUTPUTS
-
-DATASET = "mas-162-v1"
 
 
 def parser():
@@ -28,7 +27,7 @@ def parser():
     verify = commands.add_parser("verify", help="Validate public files, versioned inputs and artifacts offline")
     audit = commands.add_parser("audit", help="Predict using public evidence only")
     for cmd in (verify, audit):
-        cmd.add_argument("--dataset", default=DATASET)
+        cmd.add_argument("--dataset", default=DATASET, help=f"Dataset name (default: {DATASET})")
         cmd.add_argument("--trace", action="append", help="Select one trace ID. Repeat to select a subset.")
     audit.add_argument("--methods", nargs="+", choices=METHODS, default=["last_agent"],
                        help="Default last_agent is offline. Other methods call the model.")
@@ -38,8 +37,10 @@ def parser():
 
     score = commands.add_parser("score", help="Compare saved predictions with separate reference labels offline")
     score.add_argument("evaluation", type=Path, help="Evaluation directory printed by audit --save")
+    score.add_argument("--scope", choices=SCOPES, help=SCOPE_HELP)
 
     run = commands.add_parser("run", help="Start a new ungraded task from the initial public inputs")
+    run.add_argument("--dataset", default=DATASET, help=f"Dataset name (default: {DATASET})")
     run.add_argument("--trace", required=True, help="Source trace ID")
     run.add_argument("--max-calls", type=int, default=DEFAULT_MAX_CALLS)
     run.add_argument("--dry-run", action="store_true", help="Check inputs without making API requests")
@@ -86,14 +87,14 @@ def main(argv=None):
         return 0
     if args.command == "score":
         from scripts.score_snapshot import score
-        results = score(args.evaluation, OUTPUTS / "datasets" / DATASET)
+        results = score(args.evaluation, root=OUTPUTS, scope=args.scope)
         print(json.dumps(results, ensure_ascii=False, indent=2))
         return 0
     if args.command == "run":
         from epistemic_mas.snapshot_run import run
         if args.max_calls < 1:
             cli.error("--max-calls must be positive")
-        with dataset_views(OUTPUTS, DATASET, [args.trace]) as (views, _):
+        with dataset_views(OUTPUTS, args.dataset, [args.trace]) as (views, _):
             return run(views[args.trace], dry_run=args.dry_run, save=args.save,
                        model=args.model, max_calls=args.max_calls)
 

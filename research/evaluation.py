@@ -12,7 +12,9 @@ from epistemic_mas.function_calls import FunctionCall
 from epistemic_mas.llm_client import LLMTruncatedResponse
 from .audit_protocol import (ALL_AT_ONCE, AUDIT_METHODS, AUDIT_PROMPT_LAYOUT, AUDIT_PROMPT_VERSION,
                              AUDIT_READ_POLICY, AUDIT_TOOL_HISTORY_POLICY, AUDIT_VERDICT_POLICY,
-                             JUDGE_READS, LAYERS, LOCAL_OUTPUT_TOKENS, LOCAL_READS, LOCAL_RETRY_OUTPUT_TOKENS,
+                             BINARY_SEARCH_BASELINES, BINARY_SEARCH_METHODS, BINARY_SEARCH_POLICIES,
+                             JUDGE_READS, LAYERS, LEGACY_TRACE_GUIDE_VERSION, LOCAL_OUTPUT_TOKENS, LOCAL_READS,
+                             LOCAL_RETRY_OUTPUT_TOKENS,
                              MAX_FORMAT_RETRIES, MAX_LENGTH_RETRIES, MAX_READ_CALLS,
                              OUTPUT_TOKENS, RETRY_OUTPUT_TOKENS, SPECIALIST_READS, STEP_METHODS,
                              OUTPUT_LIMIT_POLICY, SIX_SECTION_BASELINE, SIX_SECTION_LAYOUT, SIX_SECTION_PROMPT_VERSION,
@@ -30,6 +32,9 @@ def audit_request_budget(method: str, steps: int, read_budget: int) -> int:
     """Network attempts per trace and method, shared across all its stages."""
     if method in STEP_METHODS:
         stages = steps + 1
+    elif method in BINARY_SEARCH_METHODS:
+        # Halving the interval takes at most ceil(log2(steps)) decisions, then one final verdict.
+        stages = max(0, steps - 1).bit_length() + 1
     else:
         stages = {"layer_wise": len(LAYERS) + 1, "contract": 2, TWO_STAGE: 2}.get(method, 1)
     # Keep the stage allowance for long stepwise audits and views without reads.
@@ -48,6 +53,7 @@ class _RecordedClient:
         self.path = path
         self.profile = profile
         self.json_reports_only = method in TERMINAL_REPORT_METHODS
+        self.binary = method in BINARY_SEARCH_METHODS
         self.number = 0
 
     def _log_length(self, record: dict) -> None:
@@ -117,7 +123,7 @@ class _RecordedClient:
         text = answer.get("content")
         entry.update(status="returned", response=text if isinstance(text, str) else None)
         if self.json_reports_only and not answer.get("tool_calls"):
-            report = terminal_report(text) if isinstance(text, str) else None
+            report = terminal_report(text, binary=self.binary) if isinstance(text, str) else None
             entry.update(response=report, report_extracted=report is not None)
         # Pair these public calls by ID with role=tool messages in the next
         # recorded request. Never persist the provider's full assistant object.
@@ -171,12 +177,22 @@ def _predict(root, ids, methods, model, make_client, target, persist, legacy_too
     directory = target / uuid4().hex[:16]
     directory.mkdir(mode=0o700, parents=True)
     read_budget = MAX_READ_CALLS if profile != "interaction" and set(methods) != {"last_agent"} else 0
-    shared = {"report_policy": TERMINAL_REPORT_POLICY, "allow_preface": True}
+    shared = {"report_policy": TERMINAL_REPORT_POLICY, "allow_preface": True, "trace_guide": TRACE_GUIDE_VERSION}
     prompted = set(methods) - {"last_agent"}
     six_sections = bool(prompted) and prompted.issubset(TERMINAL_REPORT_METHODS)
+    guide = TRACE_GUIDE_VERSION if six_sections else LEGACY_TRACE_GUIDE_VERSION
     layouts = {ALL_AT_ONCE: {**shared, "prompt_layout": SIX_SECTION_LAYOUT,
                              "prompt_baseline": SIX_SECTION_BASELINE,
                              "prompt_version": SIX_SECTION_PROMPT_VERSION}} if ALL_AT_ONCE in methods else {}
+    for method in BINARY_SEARCH_METHODS:
+        if method not in methods:
+            continue
+        layouts[method] = {
+            **shared, "policy": BINARY_SEARCH_POLICIES[method], "prompt_layout": SIX_SECTION_LAYOUT,
+            "prompt_baseline": BINARY_SEARCH_BASELINES[method], "prompt_version": SIX_SECTION_PROMPT_VERSION,
+            "max_read_calls": read_budget, "transfer_unused_reads": True,
+            "max_format_retries_per_stage": MAX_FORMAT_RETRIES,
+        }
     source = {"dataset": dataset} if dataset is not None else {}
     if make_client is audit_deepseek and set(methods) != {"last_agent"}:
         source["timeout"] = AUDIT_TIMEOUT_SECONDS
@@ -196,7 +212,7 @@ def _predict(root, ids, methods, model, make_client, target, persist, legacy_too
                                        "read_policy": AUDIT_READ_POLICY if read_budget else None,
                                        "tool_history_policy": AUDIT_TOOL_HISTORY_POLICY if read_budget else None,
                                        "verdict_policy": AUDIT_VERDICT_POLICY,
-                                       "trace_guide": TRACE_GUIDE_VERSION if set(methods) != {"last_agent"} else None,
+                                       "trace_guide": guide if prompted else None,
                                        "trace_encoding": TRACE_ENCODING, "output_limit_policy": OUTPUT_LIMIT_POLICY,
                                        "output_tokens": OUTPUT_TOKENS, "retry_output_tokens": RETRY_OUTPUT_TOKENS,
                                        "max_length_retries_per_request": MAX_LENGTH_RETRIES,

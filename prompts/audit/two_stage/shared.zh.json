@@ -2,7 +2,7 @@
   "scope": {
     "full": "你可以访问完整的公开交互轨迹，包括记录的任务需求、\n角色定义、工具定义、模型决策、工具调用及工作区状态。",
     "trace": "你可以访问记录的任务需求、角色定义、工具定义、模型决策及工具调用。没有独立的工作区快照。",
-    "interaction": "你只能查看任务文档和角色间的交互消息。内部调用不可见，call_index 填 null。"
+    "interaction": "你只能查看任务文档和角色间的交互消息。内部调用不可见，event_id 填 null。"
   },
   "tools": {
     "read_material": "查阅指定工作区版本中的生产资料。",
@@ -17,5 +17,6 @@
   "impact_rule": "判断各项偏差对任务结果的影响时，考虑后续修复的\n   实际效果。若有提交，结合实际提交的内容进行判断。",
   "length_warning": "关键！你必须遵循输出长度限制！！！",
   "submission": "可以先简要说明判断依据，再输出最终 JSON 对象，\n   也可以直接输出该对象。\n   JSON 对象前的正文不得超过 1000 个字符。\n   JSON 对象本身不计入此上限。\n\n   使用简洁的中文进行说明。\n   以一个符合下列结构的完整 JSON 对象结束回复。\n\n   提交时不得调用工具、使用代码围栏或在对象后追加文字。",
-  "attribution_note": "   在 explanation 中结合证据说明所选位置为何是最早的\n   关键性错误位置。"
+  "attribution_note": "   在 explanation 中结合证据说明所选位置为何是最早的\n   关键性错误位置。",
+  "event_rule": "event_id 必填。从 tool_events.events 原样复制本步事件的\n   正整数 event_id，或按以下规则填 null。同一步内不能用\n   事件编号判断先后。\n   模型错误涉及具体请求时，填写该请求的 event_id，包括\n   execution_status 为 rejected 的请求。错误涉及整步决策\n   或看不到对应事件时，填 null。\n   工具错误必须填写本步该工具的可见事件的 event_id，\n   其 execution_status 必须为 success 或 error。\n   标为 rejected 的请求未执行工具。\n   仅凭执行状态无法判定工具违反了约定。\n   对于环境错误，event_id 必须为 null。"
 }

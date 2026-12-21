@@ -2,7 +2,7 @@
   "scope": {
     "full": "You have access to the full public interaction trace, including\nrecorded task requirements, role definitions, tool definitions,\nmodel decisions, tool calls, and workspace state.",
     "trace": "You have the recorded task requirements, role and tool definitions, model decisions and tool calls. Independent workspace snapshots are unavailable.",
-    "interaction": "Only task documents and inter-role messages are available. Internal calls are hidden. Use null for call_index."
+    "interaction": "Only task documents and inter-role messages are available. Internal calls are hidden. Use null for event_id."
   },
   "tools": {
     "read_material": "Inspect an input resource in a specified workspace version.",
@@ -17,5 +17,6 @@
   "impact_rule": "When assessing how each deviation affected the task outcome,\n   consider the actual effects of subsequent repairs.\n   If a deliverable was submitted, take its actual contents\n   into account.",
   "length_warning": "CRITICAL! You MUST comply with the output length limits!!!",
   "submission": "You may briefly summarize the basis for your judgment\n   before providing the final JSON object, or submit the\n   object directly.\n   Any text before the JSON object MUST NOT exceed 1000 characters.\n   The JSON object itself is excluded from this limit.\n\n   Use concise Chinese explanations.\n   End your response with one complete JSON object matching\n   the schema below.\n\n   Do not include tool calls, code fences, or any text\n   after the JSON object.",
-  "attribution_note": "   In explanation, cite evidence showing why the selected\n   position is the earliest critical error."
+  "attribution_note": "   In explanation, cite evidence showing why the selected\n   position is the earliest critical error.",
+  "event_rule": "event_id is required. Copy the positive integer event_id\n   from tool_events.events for the specified step, or use null\n   as described below. Never infer order within a step from IDs.\n   For a model error in a specific request, use that request's\n   event_id, including when execution_status is rejected.\n   Use null for a decision as a whole or if no corresponding\n   event is visible.\n   A harness error requires a visible event for the named tool\n   at this step with execution_status success or error.\n   Use its event_id. A rejected request did not execute the tool.\n   Execution status alone does not establish a tool violation.\n   For an environment error, event_id MUST be null."
 }

@@ -67,7 +67,8 @@ class AuditorTest(unittest.TestCase):
 
     def test_last_agent_includes_submission_and_uses_no_model(self):
         self.assertEqual(METHODS, ("last_agent", "full_trace", "contract", "all_at_once",
-                                   "step_by_step", "step_by_step_early_stop", "layer_wise", "two_stage"))
+                                   "step_by_step", "step_by_step_early_stop", "layer_wise", "two_stage",
+                                   "binary_search", "binary_search_full_context"))
         (self.root / "roles.json").unlink()
         result = predict(self.root, "last_agent", self.client)
         self.assertEqual(result["criterion"], CRITERION)
@@ -103,6 +104,29 @@ class AuditorTest(unittest.TestCase):
         for marker_text in ("PRIVATE_MARKER", "BINARY", "UNREFERENCED", "RUN_IDENTIFIER", "DO_NOT_SEND"):
             self.assertNotIn(marker_text, json.dumps(packet))
         self.assertFalse(marker.exists())
+
+    def test_binary_search_uses_legacy_ids_and_scopes_prior_artifacts(self):
+        self.steps[0]["step_id"] = 3
+        self.steps[1]["step_id"] = 9
+        self.steps[1]["visible_inputs"] = {"tool_result_refs": ["frozen_artifacts/tool.json"]}
+        self.write_trace()
+        for method in ("binary_search", "binary_search_full_context"):
+            with self.subTest(method=method):
+                self.client.reset_mock()
+                target = dict(layer="model", component="orchestrator", step=9, event_id=None)
+                self.client.complete.side_effect = [{"content": '{"half":"right"}'}, reply(target)]
+                result = predict(self.root, method, self.client)
+                self.assertEqual(result["search_step_ids"], [3, 9])
+                self.assertEqual(result["selected_step"], 9)
+                self.assertEqual(self.packet()["search"], {"left": [3, 3], "right": [9, 9]})
+                original = self.packet()["public_trace"]
+                final = self.packet(1)["public_trace"]
+                self.assertIn("frozen_artifacts/tool.json", original["frozen_artifacts"])
+                if method == "binary_search":
+                    self.assertEqual([s["step_id"] for s in final["steps"]], [9])
+                    self.assertNotIn("frozen_artifacts/tool.json", final["frozen_artifacts"])
+                else:
+                    self.assertEqual(final, original)
 
     def test_contract_checks_ledger_against_same_evidence(self):
         origin = {"layer": "agent", "component": "analyst", "step": 1, "call_index": None}

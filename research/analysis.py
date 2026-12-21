@@ -6,16 +6,90 @@ import json
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from epistemic_mas.decision_steps import STEP_UNIT
+from epistemic_mas.tool_log import audit_tool_events
 from .annotation import check_confirmation
-from .audit_protocol import (AUDIT_VERDICT_POLICY, GROUPED_TWO_STAGE_POLICY, LAYERS, TWO_STAGE, TWO_STAGE_POLICY,
+from .audit_protocol import (AUDIT_VERDICT_POLICY, BINARY_SEARCH_METHODS, BINARY_SEARCH_POLICIES,
+                             GROUPED_TWO_STAGE_POLICY, LAYERS, MAX_READ_CALLS,
+                             TERMINAL_REPORT_METHODS, TWO_STAGE, TWO_STAGE_POLICY, binary_halves, binary_ranges,
                              canonical_layer, check_candidate_origin, flat_candidates, grouped_candidates,
                              verdict_explanation)
 from .critical import CRITERION
-from .events import step_unit
+from .events import audit_event_position, step_unit
 from .storage import load, read, run_path, save
+from .views import audit_view
 
 
-def _check_three_field_verdict(entry, key):
+_EVENT_ID_VERSIONS = ("v12", "v13")
+
+
+def _prompt_version(manifest, method):
+    # A mixed run may use different prompt versions for its methods.
+    return manifest.get(method, {}).get("prompt_version", manifest.get("prompt_version"))
+
+
+def _check_handoff(entry, key, manifest, version):
+    reports = entry.get("stage_reports")
+    if (not isinstance(reports, list) or len(reports) != 1 or not isinstance(reports[0], dict)
+            or not isinstance(reports[0].get("candidates"), list)):
+        raise ValueError(f"Expected one local report for {key}.")
+    boundary = entry.get("changed_at_step")
+    if boundary is not None and manifest.get("profile") != "full":
+        raise ValueError(f"No independently verified change boundary for {key}.")
+    candidates = reports[0]["candidates"]
+    policy = manifest.get(TWO_STAGE, {}).get("policy")
+    uses_event_id = version in _EVENT_ID_VERSIONS
+    if policy is None and (uses_event_id or version == "v11"):
+        policy = TWO_STAGE_POLICY if uses_event_id else "flat_events_v5"
+    if uses_event_id != (policy == TWO_STAGE_POLICY):
+        raise ValueError(f"Incompatible prompt and two-stage coordinate policy for {key}.")
+    if policy in (TWO_STAGE_POLICY, "flat_events_v5", "flat_events_v4"):
+        candidates = flat_candidates(candidates, policy=policy)
+    elif policy == GROUPED_TWO_STAGE_POLICY:
+        candidates = grouped_candidates(candidates)
+    check_candidate_origin(entry["origin"], candidates, changed_at_step=boundary, policy=policy)
+
+
+def _check_binary_search(entry, key, manifest):
+    """Replay each split from the recorded step IDs, including for abstentions."""
+    method = entry["method"]
+    config = manifest.get(method, {})
+    if _prompt_version(manifest, method) != "v13" or config.get("policy") != BINARY_SEARCH_POLICIES[method]:
+        raise ValueError(f"Incompatible binary search policy for {key}.")
+    ids = entry.get("search_step_ids")
+    reports = entry.get("stage_reports")
+    if (not isinstance(ids, list) or not isinstance(reports, list)
+            or any(type(i) is not int or i < 1 for i in ids)
+            or any(a >= b for a, b in zip(ids, ids[1:]))
+            or step_unit(entry) == STEP_UNIT and ids and ids[-1] != len(ids)):
+        raise ValueError(f"Invalid binary search steps for {key}.")
+
+    reads = entry.get("final_read_calls")
+    if type(reads) is not int or reads < 0 or (not ids and reads):
+        raise ValueError(f"Invalid final read count for {key}.")
+    for report in reports:
+        halves = binary_halves(ids)
+        if (not isinstance(report, dict) or set(report) != {"left", "right", "half", "read_calls"}
+                or report["half"] not in ("left", "right")
+                or any(report[side] != bounds or any(type(i) is not int for i in report[side])
+                       for side, bounds in binary_ranges(halves).items())
+                or type(report["read_calls"]) is not int or report["read_calls"] < 0):
+            raise ValueError(f"Invalid binary search round for {key}.")
+        reads += report["read_calls"]
+        ids = halves[report["half"]]
+    limit = 0 if manifest.get("profile") == "interaction" else MAX_READ_CALLS
+    if type(entry.get("read_calls")) is not int or reads != entry["read_calls"] or reads > limit:
+        raise ValueError(f"Invalid binary search read count for {key}.")
+
+    selected = entry.get("selected_step")
+    if not ids and "selected_step" in entry and selected is None and entry["status"] == "abstained":
+        return
+    if (type(selected) is not int or ids != [selected]
+            or entry["status"] == "answered" and entry["origin"].get("step") != selected):
+        raise ValueError(f"Binary search did not resolve to selected_step for {key}.")
+
+
+def _check_three_field_verdict(entry, key, *, manifest=None, verify_legacy_handoff=False):
     """Check imported verdicts without reopening a trace or changing their original bytes."""
     answered = entry["status"] == "answered"
     evidence = entry.get("evidence")
@@ -23,18 +97,60 @@ def _check_three_field_verdict(entry, key):
             or any(not isinstance(e, str) or not e.strip() for e in evidence)):
         raise ValueError(f"Invalid attribution evidence for {key}.")
     origin = entry.get("origin")
+    method = entry.get("method")
+    if answered and not isinstance(origin, dict):
+        raise ValueError(f"Missing attribution coordinates for {key}.")
+    if method in BINARY_SEARCH_METHODS:
+        _check_binary_search(entry, key, manifest or {})
     if not answered:
         if "origin" not in entry or origin is not None:
             raise ValueError(f"Invalid abstention for {key}.")
         return
-    if not isinstance(origin, dict) or "call_index" not in origin:
-        raise ValueError(f"Missing attribution coordinates for {key}.")
+    version = _prompt_version(manifest or {}, method)
     layer = canonical_layer(origin.get("layer"))
-    name, step, index = origin.get("component"), origin.get("step"), origin["call_index"]
-    if (layer not in LAYERS or not isinstance(name, str) or not name.strip()
-            or type(step) is not int or step < 1
-            or (index is not None and (layer == "environment" or type(index) is not int or index < 0))):
-        raise ValueError(f"Invalid attribution coordinates for {key}.")
+    if method in TERMINAL_REPORT_METHODS and version in _EVENT_ID_VERSIONS:
+        audit_event_position(dict(origin, layer=layer))
+    else:
+        if "call_index" not in origin or "event_id" in origin:
+            raise ValueError(f"Missing or conflicting attribution coordinates for {key}.")
+        name, step, index = origin.get("component"), origin.get("step"), origin["call_index"]
+        if (layer not in LAYERS or not isinstance(name, str) or not name.strip()
+                or type(step) is not int or step < 1
+                or (index is not None and (layer == "environment" or type(index) is not int or index < 0))):
+            raise ValueError(f"Invalid attribution coordinates for {key}.")
+    # Historical snapshot imports only required the final verdict. Human-label
+    # analysis has always rechecked the handoff. Event-ID reports check both paths.
+    if method == TWO_STAGE and (version in _EVENT_ID_VERSIONS or verify_legacy_handoff):
+        _check_handoff(entry, key, manifest, version)
+
+
+def _human_event_origin(run, origin):
+    """Resolve a confirmed call_index against the public ledger without editing the label."""
+    layer = canonical_layer(origin["layer"])
+    if layer == "environment":
+        return dict(origin, event_id=None)
+    ledger = None
+    if (run / "audit").exists() or (run / "private").exists():
+        with audit_view(run, include_materials=False) as audit:
+            ledger = audit_tool_events(audit, include_environment=False)
+    component = "agent" if layer == "agent" else "tool_name"
+    ids = [e["event_id"] for e in (ledger or {}).get("events", [])
+           if e["step_id"] == origin["step"] and e["call_index"] == origin["call_index"]
+           and e[component] == origin["component"]
+           and (layer == "agent" or e["execution_status"] != "rejected")]
+    if len(ids) == 1:
+        return dict(origin, event_id=ids[0])
+    if not ids and layer == "agent" and origin["call_index"] is None:
+        return dict(origin, event_id=None)
+    # Multiple unindexed requests can share one decision. Do not guess an event.
+    return origin
+
+
+def _same_event(predicted, gold):
+    field = "event_id" if "event_id" in predicted else "call_index"
+    # An unknown reference is distinct from an explicit null coordinate.
+    return (field in predicted and field in gold and type(predicted[field]) is type(gold[field])
+            and predicted[field] == gold[field])
 
 
 def metrics(rows):
@@ -51,12 +167,13 @@ def metrics(rows):
         predicted = coordinate(r["origin"], "layer") if r.get("origin") else r["status"]
         confusion[coordinate(r["gold"], "layer")][predicted] += 1
 
-    def matches(*fields):
+    def matches(*fields, exact=False):
         return sum(all(coordinate(r["origin"], f) == coordinate(r["gold"], f) for f in fields)
+                   and (not exact or _same_event(r["origin"], r["gold"]))
                    for r in answered)
 
     origin = matches("layer", "component", "step")
-    exact = matches("layer", "component", "step", "call_index")
+    exact = matches("layer", "component", "step", exact=True)
     result = {
         "n": n, "answered": len(answered), "abstained": counts["abstained"], "errors": counts["error"],
         "coverage": len(answered) / n, "layer_accuracy": matches("layer") / n,
@@ -119,28 +236,10 @@ def analyze(root, evaluation_id, labels, *, persist=False):
                 raise ValueError(f"Invalid prediction status or origin for {key}.")
             if status != "error" and entry["method"] != "last_agent":
                 fields = ("explanation", "counterfactual", "earliest_reason")
-                # A mixed run may use different prompt versions for its methods.
-                version = manifest.get(entry["method"], {}).get("prompt_version", manifest.get("prompt_version"))
-                if version in ("v5", "v6", "v7", "v8", "v9", "v10", "v11"):
-                    _check_three_field_verdict(entry, key)
-                    if entry["method"] == TWO_STAGE and status == "answered":
-                        reports = entry.get("stage_reports")
-                        if (not isinstance(reports, list) or len(reports) != 1
-                                or not isinstance(reports[0], dict)
-                                or not isinstance(reports[0].get("candidates"), list)):
-                            raise ValueError(f"Expected one local report for {key}.")
-                        boundary = entry.get("changed_at_step")
-                        if boundary is not None and manifest.get("profile") != "full":
-                            raise ValueError(f"No independently verified change boundary for {key}.")
-                        candidates = reports[0]["candidates"]
-                        policy = manifest.get("two_stage", {}).get("policy")
-                        if policy is None and version == "v11":
-                            policy = TWO_STAGE_POLICY
-                        if policy in (TWO_STAGE_POLICY, "flat_events_v4"):
-                            candidates = flat_candidates(candidates)
-                        elif policy == GROUPED_TWO_STAGE_POLICY:
-                            candidates = grouped_candidates(candidates)
-                        check_candidate_origin(entry["origin"], candidates, changed_at_step=boundary, policy=policy)
+                version = _prompt_version(manifest, entry["method"])
+                if (entry["method"] in BINARY_SEARCH_METHODS
+                        or version in ("v5", "v6", "v7", "v8", "v9", "v10", "v11", *_EVENT_ID_VERSIONS)):
+                    _check_three_field_verdict(entry, key, manifest=manifest, verify_legacy_handoff=True)
                     optional = manifest.get("verdict_policy") == AUDIT_VERDICT_POLICY
                     verdict_explanation(entry.get("explanation"), attributed=optional and status == "answered")
                     fields = ()
@@ -154,14 +253,18 @@ def analyze(root, evaluation_id, labels, *, persist=False):
     if not included:
         raise ValueError("No confirmed labels match this evaluation.")
     group = defaultdict(list)
+    needs_event_id = any(_prompt_version(manifest, m) in _EVENT_ID_VERSIONS
+                         for m in manifest["methods"] if m in TERMINAL_REPORT_METHODS)
     for trace_id in included:
-        meta = load(run_path(root, trace_id) / "summary.json")
+        run = run_path(root, trace_id)
+        meta = load(run / "summary.json")
         if step_unit(meta) != unit:
             raise ValueError(f"Run and evaluation use different step_unit values for {trace_id}.")
+        reference = _human_event_origin(run, gold[trace_id]) if needs_event_id else gold[trace_id]
         for method in manifest["methods"]:
             if (method, trace_id) not in by_key:
                 raise ValueError(f"Missing prediction for {method}, {trace_id}. Audit may still be running.")
-            row = {**by_key[(method, trace_id)], "gold": gold[trace_id]}
+            row = {**by_key[(method, trace_id)], "gold": reference}
             for section in ("all", "kind/" + meta["kind"], "domain/" + meta["domain"]):
                 group[(method, section)].append(row)
     results = {name: {} for name in manifest["methods"]}

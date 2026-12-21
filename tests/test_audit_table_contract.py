@@ -131,7 +131,7 @@ class AuditTableContractTest(unittest.TestCase):
         calls = [FunctionCall(name, name, json.dumps(dict(target, mode="schema"))).assistant_call()
                  for name, target in self.targets[0].items()]
         lookup = {"tool_calls": calls}
-        origin = dict(layer="model", component="implementer", step=1, call_index=0)
+        origin = dict(layer="model", component="implementer", step=1, event_id=1)
         menus = []
         for method, responses, budgets in (
                 ("all_at_once", [lookup, reply(origin)], [MAX_READ_CALLS]),

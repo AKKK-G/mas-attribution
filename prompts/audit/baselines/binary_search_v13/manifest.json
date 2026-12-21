@@ -1,0 +1,30 @@
+{
+  "name": "binary_search_v13",
+  "method": "binary_search",
+  "profile": "full",
+  "step_unit": "model_decision",
+  "tools": [
+    "read_material",
+    "read_artifact"
+  ],
+  "max_read_calls": 120,
+  "prompt_version": "v13",
+  "prompt_layout": "six_sections_v1",
+  "trace_guide": "trace_fields_v3",
+  "report_policy": "terminal_json_v2",
+  "allow_preface": true,
+  "tool_history_policy": "verbatim_content_v1",
+  "system_sha256": {
+    "split": {
+      "en": "12b863f76526ed7fc9455c701bde326927c9e7eefbeaead3a71794e9bb14ea76",
+      "zh": "1cfd8c9b54332c4407bc16e9d53c6750f4bd3e44bb4772a3add397e6da9f96d0"
+    },
+    "final": {
+      "en": "ac26c8fe58f5b76a40be35589450a52e0182a09f49152d388f1e25d693109c54",
+      "zh": "11a44f0ea50a42e563d4324e1b14747460525018a68c4b543ed4e96a6fd21471"
+    }
+  },
+  "policy": "window_v1",
+  "transfer_unused_reads": true,
+  "max_format_retries_per_stage": 2
+}

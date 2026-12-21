@@ -1,0 +1,15 @@
+{
+  "binary_search": {
+    "full": "public_trace 仅提供当前区间的公开交互轨迹及相关工作区版本。",
+    "trace": "public_trace 提供当前区间的公开交互轨迹，不含独立的工作区快照。",
+    "interaction": "public_trace 仅提供任务文档和当前区间内的角色间交互消息。"
+  },
+  "binary_search_full_context": {
+    "full": "public_trace 提供完整的公开交互轨迹及相关工作区版本。",
+    "trace": "public_trace 提供全程公开交互轨迹，不含独立的工作区快照。",
+    "interaction": "public_trace 仅提供任务文档和全程的角色间交互消息。"
+  },
+  "context_rule": "区间外的步骤可作为证据，本轮只在 search.left 与 search.right 之间选择。",
+  "hidden_events": "内部调用不可见，event_id 填 null。",
+  "budget": "你可以使用只读审计工具查阅额外证据。\n各轮和终判共用查阅额度，当前剩余 {count} 次。"
+}
