@@ -8,6 +8,8 @@
 
 本阶段无需判断局部错误是否导致了最终任务的失败。
 
+{error_sources}
+
 # 审计能力（Audit Capabilities）
 
 {trace_scope}

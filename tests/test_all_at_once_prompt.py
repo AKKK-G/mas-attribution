@@ -46,7 +46,7 @@ class AllAtOncePromptTest(unittest.TestCase):
         self.assertEqual(manifest["name"], SIX_SECTION_BASELINE)
         self.assertNotIn("prompt_prose_limit_chars", manifest)
         self.assertEqual(manifest["max_read_calls"], MAX_READ_CALLS)
-        self.assertEqual(manifest["prompt_version"], "v13")
+        self.assertEqual(manifest["prompt_version"], "v15")
         self.assertEqual(manifest["trace_guide"], "trace_fields_v3")
         self.assertEqual(manifest["tool_history_policy"], AUDIT_TOOL_HISTORY_POLICY)
         for lang in ("en", "zh"):
@@ -65,9 +65,9 @@ class AllAtOncePromptTest(unittest.TestCase):
                     s.splitlines()[0] for s in two_stage_prompt("judge", lang).split("\n# ")])
                 self.assertIn("The task ultimately failed." if lang == "en" else "任务最终失败", sections[1])
                 self.assertIn("earliest" if lang == "en" else "最早发生的关键性错误", sections[1])
-                definition = audit_definition(lang, version="v13")
+                definition = audit_definition(lang, version="v15")
                 self.assertIn(definition, sections[3])
-                self.assertEqual(definition, audit_definition(lang, version="v13", reads=False))
+                self.assertEqual(definition, audit_definition(lang, version="v15", reads=False))
                 expected = (("capabilities available to an agent at the time", "Role Duties",
                              "Tool Description", "actual invocation arguments", "unauthorized external",
                              "affects that decision or its execution result") if lang == "en" else
@@ -262,8 +262,8 @@ class AllAtOnceRuntimeTest(unittest.TestCase):
                                            views={"case": self.root})
         self.assertEqual(errors, 0)
         manifest = load(directory / "manifest.json")
-        self.assertEqual(manifest["prompt_version"], "v13")
-        self.assertEqual(manifest["all_at_once"]["prompt_version"], "v13")
+        self.assertEqual(manifest["prompt_version"], "v15")
+        self.assertEqual(manifest["all_at_once"]["prompt_version"], "v15")
         self.assertNotIn("prompt_prose_limit_chars", manifest["all_at_once"])
         self.assertEqual(manifest["prompt_layout"], "six_sections_v1")
         self.assertEqual(manifest["all_at_once"]["prompt_layout"], "six_sections_v1")

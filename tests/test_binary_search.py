@@ -10,7 +10,8 @@ from unittest.mock import Mock
 from epistemic_mas.llm_client import LLMTruncatedResponse
 from research.audit_protocol import (BINARY_SEARCH, BINARY_SEARCH_BASELINES, BINARY_SEARCH_FULL_CONTEXT,
                                      BINARY_SEARCH_METHODS, BINARY_SEARCH_POLICIES, MAX_READ_CALLS,
-                                     audit_definition, binary_search_prompt, six_section_output)
+                                     all_at_once_prompt, audit_definition, binary_search_prompt, six_section_output,
+                                     two_stage_prompt)
 from research.auditors import predict
 from research.evaluation import run_audits
 from research.storage import load, save
@@ -28,7 +29,53 @@ def payload(call):
 
 
 class BinaryPromptTest(unittest.TestCase):
-    def test_frozen_prompts_share_v13_definitions_and_final_schema(self):
+    def test_v14_adds_only_harness_guidance_and_leaves_the_judge_unchanged(self):
+        base = Path(__file__).resolve().parents[1] / "prompts/audit/baselines"
+        for lang in ("en", "zh"):
+            old = audit_definition(lang, version="v13")
+            current = audit_definition(lang, version="v14")
+            before, after = old.split("\n\n3. ")
+            self.assertTrue(current.startswith(before + "\n\n"))
+            self.assertTrue(current.endswith("\n\n3. " + after))
+            guidance = current[len(before):].split("\n\n3. ")[0].strip()
+            self.assertEqual(len(guidance.split("\n\n")), 2)
+            for term in (("succeeds", "fails", "invalid arguments", "abnormal input resources",
+                          "consistent with the Tool Description") if lang == "en" else
+                         ("调用成功或失败", "实际调用条件", "调用参数不当", "生产资料异常", "不构成工具错误")):
+                self.assertIn(term, guidance)
+            for previous in base.glob("*_v13/*." + lang + ".txt"):
+                new = base / previous.parent.name.replace("_v13", "_v14") / previous.name
+                self.assertEqual(new.read_text(), previous.read_text().replace(old, current))
+
+    def test_v15_adds_only_the_error_sources_to_audit_duties(self):
+        base = Path(__file__).resolve().parents[1] / "prompts/audit/baselines"
+        for lang, reminder in (
+            ("zh", "智能体的决策可能存在错误，工具的实现可能存在缺陷，"
+                   "工作区中的生产资料也可能遭到未经授权的篡改。"),
+            ("en", "Agents may make incorrect decisions, tool implementations may contain defects, "
+                   "and workspace resources may be subject to unauthorized tampering."),
+        ):
+            current = audit_definition(lang, version="v15")
+            self.assertEqual(current, audit_definition(lang, version="v14"))
+            note = (base.parent / "v15" / f"duties.{lang}.md").read_text().strip()
+            self.assertEqual(note.replace("\n", " " if lang == "en" else ""), reminder)
+            for profile in ("full", "trace", "interaction"):
+                prompts = {("all_at_once", "prompt"): all_at_once_prompt(lang, profile=profile)}
+                prompts.update({("two_stage", stage): two_stage_prompt(stage, lang, profile=profile)
+                                for stage in ("local", "judge")})
+                prompts.update({(method, stage): binary_search_prompt(stage, lang, method=method, profile=profile)
+                                for method in BINARY_SEARCH_METHODS for stage in ("split", "final")})
+                for (method, stage), rendered in prompts.items():
+                    with self.subTest(lang=lang, profile=profile, method=method, stage=stage):
+                        self.assertEqual(rendered.count(note), int(stage != "judge"))
+                        self.assertEqual(rendered.count(current), int(stage != "judge"))
+                        if stage != "judge":
+                            self.assertTrue(rendered.split("\n# ")[1].endswith("\n\n" + note + "\n"))
+                        if profile == "full":
+                            previous = (base / f"{method}_v14" / f"{stage}.{lang}.txt").read_text()
+                            self.assertEqual(rendered.replace("\n\n" + note, ""), previous)
+
+    def test_frozen_prompts_share_v15_definitions_and_final_schema(self):
         base = Path(__file__).resolve().parents[1] / "prompts/audit/baselines"
         for method in BINARY_SEARCH_METHODS:
             folder = base / BINARY_SEARCH_BASELINES[method]
@@ -42,7 +89,7 @@ class BinaryPromptTest(unittest.TestCase):
                         saved = (folder / f"{stage}.{lang}.txt").read_bytes()
                         self.assertEqual(saved, system.encode())
                         self.assertEqual(hashlib.sha256(saved).hexdigest(), meta["system_sha256"][stage][lang])
-                        self.assertIn(audit_definition(lang, version="v13"), system)
+                        self.assertIn(audit_definition(lang, version="v15"), system)
                         self.assertEqual(len(system.split("\n# ")), 6)
                         self.assertNotRegex(system, r'call_index|"origin"\s*:\s*null|\{[a-z_]+\}')
                         if stage == "split":

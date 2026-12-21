@@ -2,7 +2,7 @@
 
 在一次失败的数据工程任务中，哪个角色、工具或输入文件最早对失败产生了关键影响？[v2.0.0](https://github.com/AKKK-G/mas-attribution/releases/tag/v2.0.0) 将数据集从 162 条扩展到 **326 条失败轨迹**，覆盖 246 道题、4,846 个模型决策步和 8,242 个工具事件。**默认对全部 326 条轨迹按原始候选位置评分**，人工真值尚未填写。
 
-本版同步更新中英文 V13 提示词，新增两种按决策步二分查找的基线。整条审计、双阶段审计和二分终判统一使用轨迹内的 `event_id` 定位请求，避免任务分配内的 `call_index` 与步骤内的调用顺序混淆。
+已发布的 `v2.0.0` 使用 V13 提示词，当前代码默认使用 V15。整条审计、双阶段审计和二分终判统一使用轨迹内的 `event_id` 定位请求，避免任务分配内的 `call_index` 与步骤内的调用顺序混淆。
 
 | 内容 | 入口 | 用途 |
 | --- | --- | --- |
@@ -127,29 +127,35 @@ cp -n .env.example .env
 ./mas audit --dataset mas-326-v2 --methods binary_search binary_search_full_context --trace 6e2d14b5fb0c400a --profile full --save
 ```
 
-两种方法按决策步平分当前候选区间，奇数时左半多一步，同一步的事件始终在一起。每轮在新上下文中只提交 `{"half":"left"}` 或 `{"half":"right"}`，保留选中的半段，直到只剩一步。随后独立终判，提交 V13 归因报告。若给出位置，`origin.step` 必须等于 `selected_step`。A 可能看不到后续修复，B 能看到完整轨迹，但两者都无法回溯改选。
+两种方法按决策步平分当前候选区间，奇数时左半多一步，同一步的事件始终在一起。每轮在新上下文中只提交 `{"half":"left"}` 或 `{"half":"right"}`，保留选中的半段，直到只剩一步。随后独立终判，提交 V15 归因报告。若给出位置，`origin.step` 必须等于 `selected_step`。A 可能看不到后续修复，B 能看到完整轨迹，但两者都无法回溯改选。
 
-[二分 A](prompts/audit/baselines/binary_search_v13/manifest.json) 和 [二分 B](prompts/audit/baselines/binary_search_full_context_v13/manifest.json) 的策略分别为 `window_v1` 和 `full_context_v1`。在 `predictions.jsonl` 中，`search_step_ids` 记录初始步号，`stage_reports` 逐轮保存 `left`、`right`、`half`、`read_calls`，`selected_step` 记录最终选择。
+[二分 A](prompts/audit/baselines/binary_search_v15/manifest.json) 和 [二分 B](prompts/audit/baselines/binary_search_full_context_v15/manifest.json) 的策略分别为 `window_v1` 和 `full_context_v1`。在 `predictions.jsonl` 中，`search_step_ids` 记录初始步号，`stage_reports` 逐轮保存 `left`、`right`、`half`、`read_calls`，`selected_step` 记录最终选择。
 
-整条、双阶段和二分查找审计使用 V13。`full` 标准提示用五条说明介绍交互轨迹。整条审计并列定义模型、工具和环境错误，要求直接定位最早导致任务失败的错误，不指定中间判断顺序。双阶段初审识别所有局部错误，合并同一位置同一错误的表现、解释和证据，分开记录不同位置的错误和同一位置的独立错误。终裁将初审候选视为已成立，只在候选中判断因果性与最早位置。标注与复核标准保持不变。逐步和分层审计沿用 V9。
+整条、双阶段和二分查找审计使用 V15。`full` 标准提示用五条说明介绍交互轨迹。整条审计并列定义模型、工具和环境错误，要求直接定位最早导致任务失败的错误，不指定中间判断顺序。双阶段初审识别所有局部错误，合并同一位置同一错误的表现、解释和证据，分开记录不同位置的错误和同一位置的独立错误。终裁将初审候选视为已成立，只在候选中判断因果性与最早位置。标注与复核标准保持不变。逐步和分层审计沿用 V9。
 
-| V13 完整提示词（`full`） | 英文运行版 | 中文对照版 |
+V15 仅在整条审计、双阶段初审和二分 A/B 选段与终判的“审计职责”中增加一句提醒。双阶段终裁保持原样。
+
+> 智能体的决策可能存在错误，工具的实现可能存在缺陷，工作区中的生产资料也可能遭到未经授权的篡改。
+
+工具错误定义沿用 V14 的两段说明。无论调用成功还是失败，都要结合实际参数和当时的生产资料，核对工具行为是否符合工具描述。若参数不当或生产资料异常，但工具仍按描述运行，则不构成工具错误。参见[英文定义](prompts/audit/v14/definition.en.md)和[中文定义](prompts/audit/v14/definition.zh.md)。
+
+| V15 完整提示词（`full`） | 英文运行版 | 中文对照版 |
 | --- | --- | --- |
-| 整条审计 | [英文](prompts/audit/baselines/all_at_once_v13/prompt.en.txt) | [中文](prompts/audit/baselines/all_at_once_v13/prompt.zh.txt) |
-| 双阶段初审 | [英文](prompts/audit/baselines/two_stage_v13/local.en.txt) | [中文](prompts/audit/baselines/two_stage_v13/local.zh.txt) |
-| 双阶段终裁 | [英文](prompts/audit/baselines/two_stage_v13/judge.en.txt) | [中文](prompts/audit/baselines/two_stage_v13/judge.zh.txt) |
-| 二分 A · 选段 | [英文](prompts/audit/baselines/binary_search_v13/split.en.txt) | [中文](prompts/audit/baselines/binary_search_v13/split.zh.txt) |
-| 二分 A · 终判 | [英文](prompts/audit/baselines/binary_search_v13/final.en.txt) | [中文](prompts/audit/baselines/binary_search_v13/final.zh.txt) |
-| 二分 B · 选段 | [英文](prompts/audit/baselines/binary_search_full_context_v13/split.en.txt) | [中文](prompts/audit/baselines/binary_search_full_context_v13/split.zh.txt) |
-| 二分 B · 终判 | [英文](prompts/audit/baselines/binary_search_full_context_v13/final.en.txt) | [中文](prompts/audit/baselines/binary_search_full_context_v13/final.zh.txt) |
+| 整条审计 | [英文](prompts/audit/baselines/all_at_once_v15/prompt.en.txt) | [中文](prompts/audit/baselines/all_at_once_v15/prompt.zh.txt) |
+| 双阶段初审 | [英文](prompts/audit/baselines/two_stage_v15/local.en.txt) | [中文](prompts/audit/baselines/two_stage_v15/local.zh.txt) |
+| 双阶段终裁 | [英文](prompts/audit/baselines/two_stage_v15/judge.en.txt) | [中文](prompts/audit/baselines/two_stage_v15/judge.zh.txt) |
+| 二分 A · 选段 | [英文](prompts/audit/baselines/binary_search_v15/split.en.txt) | [中文](prompts/audit/baselines/binary_search_v15/split.zh.txt) |
+| 二分 A · 终判 | [英文](prompts/audit/baselines/binary_search_v15/final.en.txt) | [中文](prompts/audit/baselines/binary_search_v15/final.zh.txt) |
+| 二分 B · 选段 | [英文](prompts/audit/baselines/binary_search_full_context_v15/split.en.txt) | [中文](prompts/audit/baselines/binary_search_full_context_v15/split.zh.txt) |
+| 二分 B · 终判 | [英文](prompts/audit/baselines/binary_search_full_context_v15/final.en.txt) | [中文](prompts/audit/baselines/binary_search_full_context_v15/final.zh.txt) |
 
 **环境错误按使用异常生产资料且产生实际影响的步骤定位。** 生产资料因未经授权的外部改变而偏离初始状态，且使用该资料影响了智能体决策或执行结果，才构成环境错误。仅有版本变化或挂载记录不足以判定。例如第 2 步前文件遭到篡改，第 4、6 步的计算受到影响，初审分别记录第 4、6 步。同一步多次使用同一异常文件时合并为一个候选，列明各次影响与证据。环境错误的 `event_id` 始终为 `null`。
 
-V13 的整条审计、双阶段初审和终裁、二分终判都用 `step` 表示决策步，用 `event_id` 定位这条轨迹内的具体请求。事件号须直接取自该步的 `tool_events.events`，同一步内的先后不按编号判断。模型对具体请求负责时可以指向被拒绝的请求。针对整个决策或没有可见事件时，模型错误可用 `null`。工具错误须指向同一步中实际执行的同名工具，`rejected` 不符合条件。切换调用坐标不会改写轨迹和参考标签。
+V15 的整条审计、双阶段初审和终裁、二分终判都用 `step` 表示决策步，用 `event_id` 定位这条轨迹内的具体请求。事件号须直接取自该步的 `tool_events.events`，同一步内的先后不按编号判断。模型对具体请求负责时可以指向被拒绝的请求。针对整个决策或没有可见事件时，模型错误可用 `null`。工具错误须指向同一步中实际执行的同名工具，`rejected` 不符合条件。切换调用坐标不会改写轨迹和参考标签。
 
 双阶段继续使用 `flat_events_v6`。终裁对三类错误均须原样复制所选候选的 `layer`、`component`、`step` 和 `event_id`。V11 的 `flat_events_v5` 仍使用 `call_index`，同样要求原样复制。历史 `flat_events_v4` 按原规则评分，环境候选记录变更边界，终裁可定位到该版本生效期间的致错步。
 
-V13 整条审计、双阶段终裁和二分终判展示相同的归因格式，均不列出弃答格式。解析器仍接受合规的弃答，初审返回空候选数组时自动跳过终裁。V13 提示词不再要求附文限于 1,000 个字符。可以直接提交 JSON，或将说明放在末尾 JSON 对象之前。
+V15 整条审计、双阶段终裁和二分终判展示相同的归因格式，均不列出弃答格式。解析器仍接受合规的弃答，初审返回空候选数组时自动跳过终裁。自 V13 起，提示词不再要求附文限于 1,000 个字符。可以直接提交 JSON，或将说明放在末尾 JSON 对象之前。
 
 每种方法每条轨迹最多查阅 120 次，`interaction` 为 0。双阶段各 60 次，二分 A 和 B 各自的选段和终判共享 120 次。失败和重复查阅也计数。审计使用流式请求，关闭思考模式。常规单轮输出上限为 4,096 tokens，双阶段初审在截断后的纠正请求可达 8,192 tokens。具体配置见[审计协议](research/audit_protocol.py)和[模型连接](research/providers.py)。
 

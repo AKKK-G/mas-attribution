@@ -6,6 +6,8 @@
 
 已知该任务最终失败，依据交互轨迹确定最早发生的关键性错误。
 
+{error_sources}
+
 # 审计能力（Audit Capabilities）
 
 {trace_scope}

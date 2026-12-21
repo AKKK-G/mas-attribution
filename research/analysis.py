@@ -10,7 +10,7 @@ from epistemic_mas.decision_steps import STEP_UNIT
 from epistemic_mas.tool_log import audit_tool_events
 from .annotation import check_confirmation
 from .audit_protocol import (AUDIT_VERDICT_POLICY, BINARY_SEARCH_METHODS, BINARY_SEARCH_POLICIES,
-                             GROUPED_TWO_STAGE_POLICY, LAYERS, MAX_READ_CALLS,
+                             GROUPED_TWO_STAGE_POLICY, LAYERS, MAX_READ_CALLS, SIX_SECTION_VERSIONS,
                              TERMINAL_REPORT_METHODS, TWO_STAGE, TWO_STAGE_POLICY, binary_halves, binary_ranges,
                              canonical_layer, check_candidate_origin, flat_candidates, grouped_candidates,
                              verdict_explanation)
@@ -20,7 +20,7 @@ from .storage import load, read, run_path, save
 from .views import audit_view
 
 
-_EVENT_ID_VERSIONS = ("v12", "v13")
+_EVENT_ID_VERSIONS = ("v12", *SIX_SECTION_VERSIONS)
 
 
 def _prompt_version(manifest, method):
@@ -54,7 +54,8 @@ def _check_binary_search(entry, key, manifest):
     """Replay each split from the recorded step IDs, including for abstentions."""
     method = entry["method"]
     config = manifest.get(method, {})
-    if _prompt_version(manifest, method) != "v13" or config.get("policy") != BINARY_SEARCH_POLICIES[method]:
+    if (_prompt_version(manifest, method) not in SIX_SECTION_VERSIONS
+            or config.get("policy") != BINARY_SEARCH_POLICIES[method]):
         raise ValueError(f"Incompatible binary search policy for {key}.")
     ids = entry.get("search_step_ids")
     reports = entry.get("stage_reports")

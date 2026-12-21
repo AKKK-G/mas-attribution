@@ -7,6 +7,8 @@ You are an error attribution agent for a multi-agent interaction system.
 The task ultimately failed. Decide which half of the current range
 is more likely to contain the earliest critical error.
 
+{error_sources}
+
 # Audit Capabilities
 
 {trace_scope}

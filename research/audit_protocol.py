@@ -21,7 +21,8 @@ BINARY_SEARCH_METHODS = tuple(BINARY_SEARCH_POLICIES)
 GROUPED_TWO_STAGE_POLICY = "grouped_occurrences_v3"
 TWO_STAGE_POLICY = "flat_events_v6"
 SIX_SECTION_LAYOUT = "six_sections_v1"
-SIX_SECTION_PROMPT_VERSION = "v13"
+SIX_SECTION_PROMPT_VERSION = "v15"
+SIX_SECTION_VERSIONS = ("v13", "v14", "v15")
 SIX_SECTION_BASELINE = f"all_at_once_{SIX_SECTION_PROMPT_VERSION}"
 TWO_STAGE_BASELINE = f"two_stage_{SIX_SECTION_PROMPT_VERSION}"
 BINARY_SEARCH_BASELINES = {name: f"{name}_{SIX_SECTION_PROMPT_VERSION}" for name in BINARY_SEARCH_METHODS}
@@ -52,7 +53,8 @@ LOCAL_READS = MAX_READ_CALLS // 2
 JUDGE_READS = MAX_READ_CALLS - LOCAL_READS
 LOCAL_OUTPUT_TOKENS = OUTPUT_TOKENS
 _PROMPTS = Path(__file__).resolve().parents[1] / "prompts" / "audit"
-_SIX_SECTION_DIR = _PROMPTS / SIX_SECTION_PROMPT_VERSION
+# V14 changes only the error definitions. Keep V13's guide and report templates.
+_SIX_SECTION_DIR = _PROMPTS / "v13"
 
 
 def audit_definition(lang: str = "en", *, reads: bool = True, version: str = DEFINITION_VERSION) -> str:
@@ -62,10 +64,13 @@ def audit_definition(lang: str = "en", *, reads: bool = True, version: str = DEF
     # V12 changes the output coordinates and keeps the V11 error definitions.
     if version == "v12":
         version = "v11"
-    if version not in (DEFINITION_VERSION, "v11", SIX_SECTION_PROMPT_VERSION):
+    elif version == "v15":
+        # V15 changes only the audit duties and reuses the V14 definitions.
+        version = "v14"
+    if version not in (DEFINITION_VERSION, "v11", *SIX_SECTION_VERSIONS):
         raise ValueError("Unsupported audit definition version")
     text = (_PROMPTS / version / f"definition.{lang}.md").read_text(encoding="utf-8").strip()
-    if not reads and version != SIX_SECTION_PROMPT_VERSION:
+    if not reads and version not in SIX_SECTION_VERSIONS:
         # Replace only the closing autonomy note under Audit Capabilities.
         return text.rsplit("\n\n", 1)[0] + "\n\n" + shared_audit_text(lang)["no_reads"]
     return text
@@ -73,9 +78,9 @@ def audit_definition(lang: str = "en", *, reads: bool = True, version: str = DEF
 
 def shared_audit_text(lang: str = "en", *, version: str = AUDIT_PROMPT_VERSION) -> dict:
     """The V9 methods keep their original evidence and interaction rules."""
-    if lang not in ("en", "zh") or version not in (AUDIT_PROMPT_VERSION, SIX_SECTION_PROMPT_VERSION):
+    if lang not in ("en", "zh") or version not in (AUDIT_PROMPT_VERSION, *SIX_SECTION_VERSIONS):
         raise ValueError("Unsupported audit language or prompt version")
-    directory = _SIX_SECTION_DIR if version == SIX_SECTION_PROMPT_VERSION else _PROMPTS / TWO_STAGE
+    directory = _SIX_SECTION_DIR if version in SIX_SECTION_VERSIONS else _PROMPTS / TWO_STAGE
     return json.loads((directory / f"shared.{lang}.json").read_text(encoding="utf-8"))
 
 
@@ -239,6 +244,8 @@ def _six_sections(path: Path, stage: str, lang: str, profile: str, tool_names: t
         "safety_rule": safety.replace("\n", "\n   ") if stage == "judge" else safety,
     }
     if stage != "judge":
+        duties = _PROMPTS / SIX_SECTION_PROMPT_VERSION / f"duties.{lang}.md"
+        parts["error_sources"] = duties.read_text(encoding="utf-8").strip()
         parts["error_types"] = audit_definition(lang, version=SIX_SECTION_PROMPT_VERSION)
     if stage == "local":
         parts["position_fields"] = _position_fields(lang, stage, shared)

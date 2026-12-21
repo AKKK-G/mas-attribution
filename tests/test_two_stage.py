@@ -350,11 +350,11 @@ class TwoStageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "visible tool event"):
             self.audit(report(rejected), profile="interaction")
 
-    def test_two_stage_prompts_match_independent_v13_snapshots(self):
+    def test_two_stage_prompts_match_independent_v15_snapshots(self):
         root = Path(__file__).resolve().parents[1] / "prompts/audit/baselines" / TWO_STAGE_BASELINE
         manifest = json.loads((root / "manifest.json").read_text())
         self.assertEqual(manifest["name"], TWO_STAGE_BASELINE)
-        self.assertEqual(manifest["prompt_version"], "v13")
+        self.assertEqual(manifest["prompt_version"], "v15")
         self.assertEqual(manifest["policy"], "flat_events_v6")
         self.assertNotIn("prompt_prose_limit_chars", manifest)
         self.assertEqual(manifest["trace_guide"], "trace_fields_v3")
@@ -434,7 +434,7 @@ class TwoStageTest(unittest.TestCase):
                 self.assertNotIn("build_deliverable", prompt)
                 self.assertNotRegex(prompt.lower(), r"critical error|关键性错误")
                 sections = prompt.split("\n# ")
-                self.assertIn(audit_definition(lang, version="v13"), sections[3])
+                self.assertIn(audit_definition(lang, version="v15"), sections[3])
                 for name in ("Model Error", "Harness Error", "Environment Error"):
                     self.assertEqual(sections[3].count(name), 1)
                 instructions = " ".join(sections[5].split())
@@ -610,8 +610,8 @@ class TwoStageTest(unittest.TestCase):
         manifest = json.loads((directory / "manifest.json").read_bytes())
         self.assertEqual(manifest["two_stage"]["report_policy"], "terminal_json_v2")
         self.assertEqual(manifest["two_stage"]["prompt_baseline"], TWO_STAGE_BASELINE)
-        self.assertEqual(manifest["two_stage"]["prompt_version"], "v13")
-        self.assertEqual(manifest["prompt_version"], "v13")
+        self.assertEqual(manifest["two_stage"]["prompt_version"], "v15")
+        self.assertEqual(manifest["prompt_version"], "v15")
         self.assertEqual(manifest["trace_guide"], "trace_fields_v3")
         self.assertNotIn("prompt_prose_limit_chars", manifest["two_stage"])
         self.assertTrue(manifest["two_stage"]["allow_preface"])
@@ -765,7 +765,7 @@ class TwoStageTest(unittest.TestCase):
         self.assertEqual(rows[1]["stage_reports"][0]["candidates"], [])
         self.assertEqual(rows[1]["abstention_reason"], "no_local_candidates")
 
-    def test_mixed_run_uses_v13_for_both_methods(self):
+    def test_mixed_run_uses_v15_for_both_methods(self):
         client = Mock(provider="offline", call_count=3, usage={})
         client.complete.side_effect = [reply(TOOL), report(TOOL), reply(TOOL)]
         with redirect_stdout(io.StringIO()):
@@ -774,13 +774,13 @@ class TwoStageTest(unittest.TestCase):
                                            views={"case": self.root})
         self.assertEqual(errors, 0)
         meta = json.loads((directory / "manifest.json").read_text())
-        self.assertEqual(meta["prompt_version"], "v13")
+        self.assertEqual(meta["prompt_version"], "v15")
         self.assertEqual(meta["trace_guide"], "trace_fields_v3")
         self.assertEqual(meta["prompt_layout"], "six_sections_v1")
-        self.assertEqual(meta["all_at_once"]["prompt_version"], "v13")
-        self.assertEqual(meta["all_at_once"]["prompt_baseline"], "all_at_once_v13")
-        self.assertEqual(meta["two_stage"]["prompt_version"], "v13")
-        self.assertEqual(meta["two_stage"]["prompt_baseline"], "two_stage_v13")
+        self.assertEqual(meta["all_at_once"]["prompt_version"], "v15")
+        self.assertEqual(meta["all_at_once"]["prompt_baseline"], "all_at_once_v15")
+        self.assertEqual(meta["two_stage"]["prompt_version"], "v15")
+        self.assertEqual(meta["two_stage"]["prompt_baseline"], "two_stage_v15")
         first, local, judge = [c.kwargs["messages"] for c in client.complete.call_args_list]
         trace = json.loads(first[1]["content"])
         self.assertEqual(local[1], first[1])

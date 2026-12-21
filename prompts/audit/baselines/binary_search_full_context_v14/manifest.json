@@ -1,0 +1,30 @@
+{
+  "name": "binary_search_full_context_v14",
+  "method": "binary_search_full_context",
+  "profile": "full",
+  "step_unit": "model_decision",
+  "tools": [
+    "read_material",
+    "read_artifact"
+  ],
+  "max_read_calls": 120,
+  "prompt_version": "v14",
+  "prompt_layout": "six_sections_v1",
+  "trace_guide": "trace_fields_v3",
+  "report_policy": "terminal_json_v2",
+  "allow_preface": true,
+  "tool_history_policy": "verbatim_content_v1",
+  "system_sha256": {
+    "split": {
+      "en": "90012453a9954d2ca731457ec1ab123bb666e89fe5f6553c47eaeb413c1b4f4c",
+      "zh": "821a9c0780d47e53e42b6b0e09d8ace29de8147d16adb5298ac3b281c41fc5c2"
+    },
+    "final": {
+      "en": "42eeba595d0988a25de553d333576edfc7aa9e5c84e34891e54640ff9fab30c2",
+      "zh": "c3199ac3f899e0732cf0a0ba8552af8ea1d853fd71d0f88955c0d19b09a77d44"
+    }
+  },
+  "policy": "full_context_v1",
+  "transfer_unused_reads": true,
+  "max_format_retries_per_stage": 2
+}

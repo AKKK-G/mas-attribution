@@ -7,6 +7,8 @@
 已知该任务最终失败。判断当前区间的前半段或后半段中，
 哪一段更可能包含最早发生的关键性错误。
 
+{error_sources}
+
 # 审计能力（Audit Capabilities）
 
 {trace_scope}

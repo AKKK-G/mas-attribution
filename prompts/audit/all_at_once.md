@@ -7,6 +7,8 @@ You are an error attribution agent for a multi-agent interaction system.
 The task ultimately failed. Use the interaction trace to identify
 the earliest critical error.
 
+{error_sources}
+
 # Audit Capabilities
 
 {trace_scope}

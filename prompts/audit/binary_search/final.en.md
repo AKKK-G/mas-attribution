@@ -8,6 +8,8 @@ The task ultimately failed. Use public_trace to assess the error
 at selected_step and explain why it is the earliest critical error.
 The step in origin must equal selected_step.
 
+{error_sources}
+
 # Audit Capabilities
 
 {trace_scope}

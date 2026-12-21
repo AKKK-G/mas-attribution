@@ -1,0 +1,21 @@
+{
+  "name": "all_at_once_v15",
+  "method": "all_at_once",
+  "profile": "full",
+  "step_unit": "model_decision",
+  "tools": [
+    "read_material",
+    "read_artifact"
+  ],
+  "max_read_calls": 120,
+  "prompt_version": "v15",
+  "prompt_layout": "six_sections_v1",
+  "trace_guide": "trace_fields_v3",
+  "report_policy": "terminal_json_v2",
+  "allow_preface": true,
+  "tool_history_policy": "verbatim_content_v1",
+  "system_sha256": {
+    "en": "9fd54b0707d6a59f5bda51946e61dc936ceda53bdf8f944f0d775fde436cb29b",
+    "zh": "6e4e06ae0697b4e7de04a8fa618e9a081a110cba46a9ee40f539e35b9ffbbe45"
+  }
+}

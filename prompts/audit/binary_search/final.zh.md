@@ -8,6 +8,8 @@
 处的错误，并说明为何它是最早发生的关键性错误。
 origin 中的 step 必须等于 selected_step。
 
+{error_sources}
+
 # 审计能力（Audit Capabilities）
 
 {trace_scope}

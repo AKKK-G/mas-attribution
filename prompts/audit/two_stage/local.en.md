@@ -10,6 +10,8 @@ all local errors.
 At this stage, you do not need to determine whether the local errors
 caused the task to fail.
 
+{error_sources}
+
 # Audit Capabilities
 
 {trace_scope}
