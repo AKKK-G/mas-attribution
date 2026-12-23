@@ -8,8 +8,6 @@ The task ultimately failed. Use public_trace to assess the error
 at selected_step and explain why it is the earliest critical error.
 The step in origin must equal selected_step.
 
-{error_sources}
-
 # Audit Capabilities
 
 {trace_scope}
@@ -18,15 +16,17 @@ The step in origin must equal selected_step.
 
 # Error Definitions
 
-Errors in a multi-agent interaction system fall into three categories.
-
 {error_types}
 
-An error that causes the task to fail is a critical error.
+{critical_error}
 
 # Audit Rules
 
-{safety_rule}
+1. {evidence_rule}
+
+2. {order_rule}
+
+3. {safety_rule}
 
 # Output Requirements
 

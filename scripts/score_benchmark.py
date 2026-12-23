@@ -1,4 +1,4 @@
-"""Score a single method's custom JSONL predictions on a frozen MAS-326 scope."""
+"""Score a single method's custom JSONL predictions on a frozen MAS-319 or MAS-326 scope."""
 from __future__ import annotations
 
 import argparse
@@ -10,19 +10,30 @@ from research.critical import CRITERION
 from research.datasets import SCHEMA, STEP_UNIT, sha256
 from research.storage import OUTPUTS, load
 
-DATASET = "mas-326-v2"
-_REVIEW = {"original": "review", "addition": "review"}
+DATASET = "mas-319-v3"
+
+
+# A saved V2 evaluation still uses the original review for both of its full scopes.
+def _sources(benchmark, candidate):
+    return {
+        "benchmark": {"original": benchmark, "addition": benchmark},
+        "all-candidates": {"original": candidate, "addition": candidate},
+        "added": {"addition": benchmark},
+        "dual": {"original": "adjudicated"},
+        "legacy-316": {"original": "adjudicated", "addition": candidate},
+    }
+
+
 _SOURCES = {
-    "benchmark": _REVIEW,
-    "all-candidates": _REVIEW,
-    "added": {"addition": "review"},
-    "dual": {"original": "adjudicated"},
-    "legacy-316": {"original": "adjudicated", "addition": "review"},
+    DATASET: _sources("benchmark", "candidate"),
+    "mas-326-v2": _sources("review", "review"),
 }
-SCOPES = tuple(_SOURCES)
-SCOPE_HELP = ("MAS-326 v2: benchmark (default) and all-candidates use all 326 reviews, "
-              "added uses 164 new reviews, dual uses 152 adjudications, "
-              "legacy-316 combines the latter two.")
+SCOPED_DATASETS = tuple(_SOURCES)
+SCOPES = tuple(_SOURCES[DATASET])
+SCOPE_HELP = ("MAS-319 v3: benchmark (default) uses the revised labels, all-candidates uses "
+              "the original candidates for the same traces, added uses the revised additions, "
+              "dual uses historical adjudications, legacy-316 combines them with original additions. "
+              "MAS-326 v2 retains its original scoring rules.")
 
 
 def protocol_rows(path):
@@ -61,30 +72,39 @@ def load_references(dataset: Path):
         labels[tid] = row
     if set(labels) != set(public["trace_ids"]) or len(labels) != len(public["trace_ids"]):
         raise ValueError("Incomplete reference set.")
-    return {"name": public["dataset"], "manifest_sha256": fingerprint}, labels
+    return {"name": public["dataset"], "manifest_sha256": fingerprint}, labels, private.get("scopes")
 
 
-def _references(labels, scope):
+def _references(labels, scope, dataset_name, scopes):
     if scope not in SCOPES:
-        raise ValueError(f"Unknown MAS-326 scope: {scope}")
-    sources = _SOURCES[scope]
+        raise ValueError(f"Unknown scoring scope: {scope}")
+    if dataset_name not in SCOPED_DATASETS:
+        raise ValueError(f"Expected dataset {' or '.join(SCOPED_DATASETS)}.")
+    sources = _SOURCES[dataset_name][scope]
     references = {}
     for tid, row in labels.items():
         cohort = row["cohort"]
-        if cohort not in _REVIEW:
+        if cohort not in ("original", "addition"):
             raise ValueError(f"Unknown cohort for {tid}.")
         if cohort not in sources:
             continue
         source = sources[cohort]
-        label = row[f"{source}_label"]
+        label = row.get(f"{source}_label")
         if label is None:
             if source == "adjudicated":
                 # Uncertain original cases have a review but no adjudicated reference.
                 continue
-            raise ValueError(f"Missing review_label for {tid}.")
-        references[tid] = dict(label, event_id=row[f"{source}_event_id"], cohort=cohort)
+            raise ValueError(f"Missing {source}_label for {tid}.")
+        key = f"{source}_event_id"
+        if key not in row:
+            raise ValueError(f"Missing {key} for {tid}.")
+        references[tid] = dict(label, event_id=row[key], cohort=cohort)
     if not references:
         raise ValueError("No references in the selected scope.")
+    if dataset_name == DATASET or scopes is not None:
+        expected = scopes.get(scope) if isinstance(scopes, dict) else None
+        if type(expected) is not int or len(references) != expected:
+            raise ValueError(f"Reference count for {scope} does not match the private manifest.")
     fields = {key: {"label": f"{value}_label", "event_id": f"{value}_event_id"}
               for key, value in sources.items()}
     labels_used = {field["label"] for field in fields.values()}
@@ -164,9 +184,9 @@ def _summary(references, predictions):
     }
 
 
-def score_methods(labels, methods, ids, predictions, scope):
+def score_methods(labels, methods, ids, predictions, scope, *, dataset_name, scopes):
     """Score every method after score_snapshot has checked the full audit protocol."""
-    info, references = _references(labels, scope)
+    info, references = _references(labels, scope, dataset_name, scopes)
     results = {}
     for method in methods:
         rows = {tid: _parse(predictions[method, tid]) for tid in ids}
@@ -176,10 +196,8 @@ def score_methods(labels, methods, ids, predictions, scope):
 
 def evaluate(filename, scope="benchmark", method=None, *, dataset=OUTPUTS / "datasets" / DATASET):
     """Read external predictions without requiring internal audit logs or a run manifest."""
-    identity, labels = load_references(Path(dataset))
-    if identity["name"] != DATASET:
-        raise ValueError(f"Expected dataset {DATASET}.")
-    info, references = _references(labels, scope)
+    identity, labels, scopes = load_references(Path(dataset))
+    info, references = _references(labels, scope, identity["name"], scopes)
     predictions = {}
     selected_method = None
     with Path(filename).open(encoding="utf-8-sig") as stream:
@@ -212,7 +230,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("predictions", type=Path)
     parser.add_argument("--dataset", type=Path, default=OUTPUTS / "datasets" / DATASET,
-                        help=f"{DATASET} directory containing public/ and private/")
+                        help=f"Dataset directory containing public/ and private/ (default: {DATASET})")
     parser.add_argument("--scope", choices=SCOPES, default="benchmark", help=SCOPE_HELP)
     parser.add_argument("--method", help="Select one method from a multi-method JSONL file")
     args = parser.parse_args()

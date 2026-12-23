@@ -159,11 +159,12 @@ class TwoStageTest(unittest.TestCase):
         self.assertIn('"candidates"', system)
         verdict_prompt = judge["messages"][0]["content"]
         self.assertIn('"origin": {', verdict_prompt)
-        self.assertNotRegex(verdict_prompt.lower(), r'counterfactual|origin to null|"origin": null')
+        self.assertNotRegex(verdict_prompt.lower(), r'"counterfactual"|origin to null|"origin": null')
         for call in (judge, final):
             system = call["messages"][0]["content"]
             self.assertEqual(self.preview("judge", remaining_reads=JUDGE_READS), system)
-            self.assertNotIn("Model Error", system)
+            self.assertNotIn(audit_definition("en", version="v16"), system)
+            self.assertIn("Scope of Error Removal and Attribution", system)
             self.assertNotIn("Compare actual arguments", system)
             self.assertNotIn("candidate's validity", system)
             self.assertNotIn("who changed an input", system)
@@ -350,11 +351,11 @@ class TwoStageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "visible tool event"):
             self.audit(report(rejected), profile="interaction")
 
-    def test_two_stage_prompts_match_independent_v15_snapshots(self):
+    def test_two_stage_prompts_match_independent_v16_snapshots(self):
         root = Path(__file__).resolve().parents[1] / "prompts/audit/baselines" / TWO_STAGE_BASELINE
         manifest = json.loads((root / "manifest.json").read_text())
         self.assertEqual(manifest["name"], TWO_STAGE_BASELINE)
-        self.assertEqual(manifest["prompt_version"], "v15")
+        self.assertEqual(manifest["prompt_version"], "v16")
         self.assertEqual(manifest["policy"], "flat_events_v6")
         self.assertNotIn("prompt_prose_limit_chars", manifest)
         self.assertEqual(manifest["trace_guide"], "trace_fields_v3")
@@ -412,10 +413,18 @@ class TwoStageTest(unittest.TestCase):
                     guide = trace_guide(lang, profile=options.get("profile", "full"))
                     self.assertEqual(base[2], local[2])
                     self.assertIn(guide, judge[2])
-                    self.assertEqual(base[4], local[4])
-                    for sections in (base, local, judge):
-                        self.assertNotRegex("".join(sections).lower(), r"counterfactual|exogenous conditions|反事实|外生条件")
-                        self.assertNotRegex(sections[4], r"subsequent repairs|后续修复|实际提交的内容")
+                    # The single stage combines the local definitions with the judge's criticality test.
+                    critical = judge[3].split("\n\n", 1)[1]
+                    self.assertEqual(base[3], local[3].rstrip() + "\n\n" + critical)
+                    self.assertNotRegex("".join(local).lower(), r"counterfactual|exogenous conditions|反事实|外生条件")
+                    for sections in (base, judge):
+                        rules = (" " if lang == "en" else "").join(sections[4].split())
+                        phrases = (("later corrections worked", "version and contents actually submitted",
+                                    "counterfactual inferences", "Assess criticality before choosing")
+                                   if lang == "en" else
+                                   ("后续修复是否生效", "实际提交的版本及内容", "反事实推断", "先判断关键性"))
+                        for phrase in phrases:
+                            self.assertIn(phrase, rules)
                     # Both verdicts share one submission format. Only the judge copies its coordinates.
                     self.assertEqual(base[5].partition("\n}\n")[0], judge[5].partition("\n}\n")[0])
                     self.assertEqual(base[5].partition("- evidence ")[2], judge[5].partition("- evidence ")[2])
@@ -430,27 +439,31 @@ class TwoStageTest(unittest.TestCase):
         for lang in ("en", "zh"):
             with self.subTest(lang=lang):
                 prompt = two_stage_prompt("local", lang)
-                self.assertNotIn("occurrences", prompt)
+                self.assertNotIn('"occurrences"', prompt)
                 self.assertNotIn("build_deliverable", prompt)
                 self.assertNotRegex(prompt.lower(), r"critical error|关键性错误")
                 sections = prompt.split("\n# ")
-                self.assertIn(audit_definition(lang, version="v15"), sections[3])
+                self.assertIn(audit_definition(lang, version="v16"), sections[3])
                 for name in ("Model Error", "Harness Error", "Environment Error"):
                     self.assertEqual(sections[3].count(name), 1)
                 instructions = " ".join(sections[5].split())
                 if lang == "zh":
-                    self.assertIn("无需判断局部错误是否导致了最终任务的失败", sections[1])
+                    self.assertIn("无需判断局部错误是否导致最终任务失败", sections[1])
+                    self.assertIn("局部错误即使后来得到修复，或其产物未被采用，也应记录", sections[4])
+                    self.assertIn("同一持续性问题在不同位置的表现分别记录", sections[4])
                     for rule in ("同一位置的同一错误只记录一次", "合并其不同表现、解释及相关证据",
-                                 "同一位置的不同错误以及不同位置的错误分别记录",
+                                 "同一位置的不同错误分别记录",
                                  "同一步内多次使用同一异常生产资料产生的环境错误合并记录",
                                  "若未发现局部错误，则填空数组", "使用异常生产资料且受到实际影响的步骤"):
                         self.assertIn(rule, instructions.replace(" ", ""))
                 else:
-                    self.assertIn("do not need to determine whether", sections[1])
+                    self.assertIn("do not need to assess whether", sections[1])
+                    rules = " ".join(sections[4].split())
+                    self.assertIn("even if it was later corrected or its output was discarded", rules)
+                    self.assertIn("Record occurrences of a persistent issue at different positions separately", rules)
                     for rule in ("Record the same error at the same position only once",
                                  "Combine its different manifestations, explanations and supporting evidence",
                                  "Record distinct errors at the same position separately",
-                                 "record errors at different positions separately",
                                  "the same abnormal input resource within one step into a single entry",
                                  "Use an empty array", "resource was used and had an actual effect"):
                         self.assertIn(rule, instructions)
@@ -462,17 +475,21 @@ class TwoStageTest(unittest.TestCase):
                 self.assertNotIn("occurrences", prompt)
                 sections = prompt.split("\n# ")
                 self.assertIn("critical error", sections[3].lower())
-                self.assertNotRegex(sections[3], "Model Error|Harness Error|Environment Error")
-                self.assertIn("earliest" if lang == "en" else "最早发生的关键性错误", sections[1])
+                self.assertNotIn(audit_definition(lang, version="v16"), sections[3])
+                self.assertIn("earliest" if lang == "en" else "最早的关键性错误", sections[1])
                 self.assertIn("step and event_id" if lang == "en" else "step 和 event_id",
                               " ".join(sections[5].split()))
                 if lang == "zh":
-                    self.assertIn("将初审报告中的局部错误视为已经成立", sections[4])
-                    self.assertIn("不得新增候选错误", sections[4])
+                    self.assertIn("将初审列出的局部错误视为已成立", sections[4])
+                    self.assertIn("独立判断", sections[4])
+                    self.assertIn("仅从初审候选中选择", sections[4])
+                    self.assertIn("不得补造候选或改动坐标", sections[4])
                     self.assertIn("原样复制", sections[5])
                 else:
-                    self.assertIn("Take the local errors in the first-stage report as given.", sections[4])
-                    self.assertIn("Do not add candidates.", sections[4])
+                    self.assertIn("Treat the local errors reported in the first stage as established.", sections[4])
+                    self.assertIn("Independently assess each candidate", " ".join(sections[4].split()))
+                    self.assertIn("Select only from the first-stage candidates.", sections[4])
+                    self.assertIn("Do not add candidates or alter their coordinates.", sections[4])
                     self.assertIn("Copy layer, component, step and event_id unchanged", sections[5])
         # Earlier local errors need not have caused the failure.
         result = self.audit(report(CHANGE, TOOL, MODEL), reply(TOOL), provider="oneapi")
@@ -610,8 +627,8 @@ class TwoStageTest(unittest.TestCase):
         manifest = json.loads((directory / "manifest.json").read_bytes())
         self.assertEqual(manifest["two_stage"]["report_policy"], "terminal_json_v2")
         self.assertEqual(manifest["two_stage"]["prompt_baseline"], TWO_STAGE_BASELINE)
-        self.assertEqual(manifest["two_stage"]["prompt_version"], "v15")
-        self.assertEqual(manifest["prompt_version"], "v15")
+        self.assertEqual(manifest["two_stage"]["prompt_version"], "v16")
+        self.assertEqual(manifest["prompt_version"], "v16")
         self.assertEqual(manifest["trace_guide"], "trace_fields_v3")
         self.assertNotIn("prompt_prose_limit_chars", manifest["two_stage"])
         self.assertTrue(manifest["two_stage"]["allow_preface"])
@@ -650,7 +667,7 @@ class TwoStageTest(unittest.TestCase):
                 self.assertEqual(call["response_format"], {"type": "json_object"})
             else:
                 self.assertNotIn("response_format", call)
-            self.assertNotIn("occurrences", call["messages"][0]["content"])
+            self.assertNotIn('"occurrences"', call["messages"][0]["content"])
         hint = self.calls[1]["messages"][-1]["content"]
         self.assertNotIn("occurrences", hint)
         for key in ("layer", "component", "step", "event_id", "violation", "evidence"):
@@ -727,7 +744,9 @@ class TwoStageTest(unittest.TestCase):
             system = call["messages"][0]["content"]
             self.assertNotIn("read_material", system)
             self.assertNotIn("read_artifact", system)
-            self.assertNotIn("artifacts", system)
+            capabilities = system.split("\n# ")[2]
+            self.assertNotIn("artifacts", capabilities)
+            self.assertIn("additional evidence", capabilities)
             self.assertEqual(system, self.preview(stage, tool_names=("read_material",)))
 
     def test_saved_predictions_distinguish_empty_reports_and_protocol_failures(self):
@@ -765,7 +784,7 @@ class TwoStageTest(unittest.TestCase):
         self.assertEqual(rows[1]["stage_reports"][0]["candidates"], [])
         self.assertEqual(rows[1]["abstention_reason"], "no_local_candidates")
 
-    def test_mixed_run_uses_v15_for_both_methods(self):
+    def test_mixed_run_uses_v16_for_both_methods(self):
         client = Mock(provider="offline", call_count=3, usage={})
         client.complete.side_effect = [reply(TOOL), report(TOOL), reply(TOOL)]
         with redirect_stdout(io.StringIO()):
@@ -774,13 +793,13 @@ class TwoStageTest(unittest.TestCase):
                                            views={"case": self.root})
         self.assertEqual(errors, 0)
         meta = json.loads((directory / "manifest.json").read_text())
-        self.assertEqual(meta["prompt_version"], "v15")
+        self.assertEqual(meta["prompt_version"], "v16")
         self.assertEqual(meta["trace_guide"], "trace_fields_v3")
         self.assertEqual(meta["prompt_layout"], "six_sections_v1")
-        self.assertEqual(meta["all_at_once"]["prompt_version"], "v15")
-        self.assertEqual(meta["all_at_once"]["prompt_baseline"], "all_at_once_v15")
-        self.assertEqual(meta["two_stage"]["prompt_version"], "v15")
-        self.assertEqual(meta["two_stage"]["prompt_baseline"], "two_stage_v15")
+        self.assertEqual(meta["all_at_once"]["prompt_version"], "v16")
+        self.assertEqual(meta["all_at_once"]["prompt_baseline"], "all_at_once_v16")
+        self.assertEqual(meta["two_stage"]["prompt_version"], "v16")
+        self.assertEqual(meta["two_stage"]["prompt_baseline"], "two_stage_v16")
         first, local, judge = [c.kwargs["messages"] for c in client.complete.call_args_list]
         trace = json.loads(first[1]["content"])
         self.assertEqual(local[1], first[1])

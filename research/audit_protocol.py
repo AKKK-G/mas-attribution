@@ -21,8 +21,8 @@ BINARY_SEARCH_METHODS = tuple(BINARY_SEARCH_POLICIES)
 GROUPED_TWO_STAGE_POLICY = "grouped_occurrences_v3"
 TWO_STAGE_POLICY = "flat_events_v6"
 SIX_SECTION_LAYOUT = "six_sections_v1"
-SIX_SECTION_PROMPT_VERSION = "v15"
-SIX_SECTION_VERSIONS = ("v13", "v14", "v15")
+SIX_SECTION_PROMPT_VERSION = "v16"
+SIX_SECTION_VERSIONS = ("v13", "v14", "v15", "v16")
 SIX_SECTION_BASELINE = f"all_at_once_{SIX_SECTION_PROMPT_VERSION}"
 TWO_STAGE_BASELINE = f"two_stage_{SIX_SECTION_PROMPT_VERSION}"
 BINARY_SEARCH_BASELINES = {name: f"{name}_{SIX_SECTION_PROMPT_VERSION}" for name in BINARY_SEARCH_METHODS}
@@ -53,8 +53,7 @@ LOCAL_READS = MAX_READ_CALLS // 2
 JUDGE_READS = MAX_READ_CALLS - LOCAL_READS
 LOCAL_OUTPUT_TOKENS = OUTPUT_TOKENS
 _PROMPTS = Path(__file__).resolve().parents[1] / "prompts" / "audit"
-# V14 changes only the error definitions. Keep V13's guide and report templates.
-_SIX_SECTION_DIR = _PROMPTS / "v13"
+_SIX_SECTION_DIR = _PROMPTS / SIX_SECTION_PROMPT_VERSION
 
 
 def audit_definition(lang: str = "en", *, reads: bool = True, version: str = DEFINITION_VERSION) -> str:
@@ -80,15 +79,21 @@ def shared_audit_text(lang: str = "en", *, version: str = AUDIT_PROMPT_VERSION) 
     """The V9 methods keep their original evidence and interaction rules."""
     if lang not in ("en", "zh") or version not in (AUDIT_PROMPT_VERSION, *SIX_SECTION_VERSIONS):
         raise ValueError("Unsupported audit language or prompt version")
-    directory = _SIX_SECTION_DIR if version in SIX_SECTION_VERSIONS else _PROMPTS / TWO_STAGE
-    return json.loads((directory / f"shared.{lang}.json").read_text(encoding="utf-8"))
+    # Keep the V13 trace guide, scopes and common event rules for all six-section versions.
+    directory = _PROMPTS / ("v13" if version in SIX_SECTION_VERSIONS else TWO_STAGE)
+    shared = json.loads((directory / f"shared.{lang}.json").read_text(encoding="utf-8"))
+    if version == "v16":
+        shared.update(json.loads((_PROMPTS / version / f"shared.{lang}.json").read_text(encoding="utf-8")))
+    return shared
 
 
 def _position_fields(lang, stage, shared):
     if stage == "judge":
         return shared["judge_position"]
     template = (_SIX_SECTION_DIR / f"position.{lang}.md").read_text(encoding="utf-8").strip()
-    return template.replace("{step_rule}", shared[f"{stage}_step"])
+    # A whole-decision intervention changes the counterfactual, not the request coordinate.
+    note = "\n\n  " + shared["model_removal_note"] if stage == ALL_AT_ONCE else ""
+    return template.replace("{step_rule}", shared[f"{stage}_step"]).replace("{model_removal_note}", note)
 
 
 def six_section_output(lang: str = "en", *, judge: bool = False) -> str:
@@ -227,7 +232,8 @@ def _six_sections(path: Path, stage: str, lang: str, profile: str, tool_names: t
     can_read = limit and any(tool_names is None or name in tool_names for name in allowed)
     guide = trace_guide(lang, profile=profile, unit=unit, trace=trace)
     scope = shared["judge_scope" if stage == "judge" else "scope"][profile]
-    allowance = shared["budget"]
+    full_menu = profile == "full" and (tool_names is None or all(name in tool_names for name in allowed))
+    allowance = shared["full_budget" if full_menu else "budget"]
     if search_method is not None:
         search = json.loads((path.parent / f"shared.{lang}.json").read_text(encoding="utf-8"))
         allowance = search["budget"]
@@ -237,20 +243,21 @@ def _six_sections(path: Path, stage: str, lang: str, profile: str, tool_names: t
         elif stage == "split" and search_method == BINARY_SEARCH_FULL_CONTEXT:
             scope += "\n" + search["context_rule"]
     budget = allowance.format(count=limit) if can_read else shared["no_reads"]
-    safety = shared["safety_rule"]
     parts = {
         "trace_scope": scope,
         "audit_capabilities": "\n\n".join(filter(None, (guide, budget))),
-        "safety_rule": safety.replace("\n", "\n   ") if stage == "judge" else safety,
+        "safety_rule": shared["safety_rule"].replace("\n", "\n   "),
     }
     if stage != "judge":
-        duties = _PROMPTS / SIX_SECTION_PROMPT_VERSION / f"duties.{lang}.md"
-        parts["error_sources"] = duties.read_text(encoding="utf-8").strip()
         parts["error_types"] = audit_definition(lang, version=SIX_SECTION_PROMPT_VERSION)
     if stage == "local":
         parts["position_fields"] = _position_fields(lang, stage, shared)
-    elif stage != "split":
-        parts["verdict_schema"] = six_section_output(lang, judge=stage == "judge")
+    else:
+        parts["critical_error"] = (_SIX_SECTION_DIR / f"critical.{lang}.md").read_text(encoding="utf-8").strip()
+        for rule in ("evidence_rule", "order_rule"):
+            parts[rule] = shared[rule].replace("\n", "\n   ")
+        if stage != "split":
+            parts["verdict_schema"] = six_section_output(lang, judge=stage == "judge")
     # Only named references are expanded. JSON examples and inserted text are literal.
     return re.sub(r"\{([a-z_]+)\}", lambda match: parts[match[1]], template)
 

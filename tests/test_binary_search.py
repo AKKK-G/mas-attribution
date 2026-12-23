@@ -10,8 +10,7 @@ from unittest.mock import Mock
 from epistemic_mas.llm_client import LLMTruncatedResponse
 from research.audit_protocol import (BINARY_SEARCH, BINARY_SEARCH_BASELINES, BINARY_SEARCH_FULL_CONTEXT,
                                      BINARY_SEARCH_METHODS, BINARY_SEARCH_POLICIES, MAX_READ_CALLS,
-                                     all_at_once_prompt, audit_definition, binary_search_prompt, six_section_output,
-                                     two_stage_prompt)
+                                     all_at_once_prompt, audit_definition, binary_search_prompt, six_section_output)
 from research.auditors import predict
 from research.evaluation import run_audits
 from research.storage import load, save
@@ -59,28 +58,27 @@ class BinaryPromptTest(unittest.TestCase):
             self.assertEqual(current, audit_definition(lang, version="v14"))
             note = (base.parent / "v15" / f"duties.{lang}.md").read_text().strip()
             self.assertEqual(note.replace("\n", " " if lang == "en" else ""), reminder)
-            for profile in ("full", "trace", "interaction"):
-                prompts = {("all_at_once", "prompt"): all_at_once_prompt(lang, profile=profile)}
-                prompts.update({("two_stage", stage): two_stage_prompt(stage, lang, profile=profile)
-                                for stage in ("local", "judge")})
-                prompts.update({(method, stage): binary_search_prompt(stage, lang, method=method, profile=profile)
-                                for method in BINARY_SEARCH_METHODS for stage in ("split", "final")})
-                for (method, stage), rendered in prompts.items():
-                    with self.subTest(lang=lang, profile=profile, method=method, stage=stage):
-                        self.assertEqual(rendered.count(note), int(stage != "judge"))
-                        self.assertEqual(rendered.count(current), int(stage != "judge"))
-                        if stage != "judge":
-                            self.assertTrue(rendered.split("\n# ")[1].endswith("\n\n" + note + "\n"))
-                        if profile == "full":
-                            previous = (base / f"{method}_v14" / f"{stage}.{lang}.txt").read_text()
-                            self.assertEqual(rendered.replace("\n\n" + note, ""), previous)
+            # V15 is archived. Compare its seven frozen prompts against V14, not the current renderer.
+            archived = sorted(base.glob(f"*_v15/*.{lang}.txt"))
+            self.assertEqual(len(archived), 7)
+            for path in archived:
+                with self.subTest(path=path.name, method=path.parent.name):
+                    rendered = path.read_text()
+                    judge = path.name.startswith("judge.")
+                    self.assertEqual(rendered.count(note), int(not judge))
+                    self.assertEqual(rendered.count(current), int(not judge))
+                    if not judge:
+                        self.assertTrue(rendered.split("\n# ")[1].endswith("\n\n" + note + "\n"))
+                    previous = base / path.parent.name.replace("_v15", "_v14") / path.name
+                    self.assertEqual(rendered.replace("\n\n" + note, ""), previous.read_text())
 
-    def test_frozen_prompts_share_v15_definitions_and_final_schema(self):
+    def test_frozen_prompts_share_v16_definitions_and_final_schema(self):
         base = Path(__file__).resolve().parents[1] / "prompts/audit/baselines"
         for method in BINARY_SEARCH_METHODS:
             folder = base / BINARY_SEARCH_BASELINES[method]
             meta = load(folder / "manifest.json")
             self.assertEqual((meta["method"], meta["policy"]), (method, BINARY_SEARCH_POLICIES[method]))
+            self.assertEqual(meta["prompt_version"], "v16")
             self.assertEqual(meta["max_read_calls"], MAX_READ_CALLS)
             for lang in ("en", "zh"):
                 for stage in ("split", "final"):
@@ -89,7 +87,7 @@ class BinaryPromptTest(unittest.TestCase):
                         saved = (folder / f"{stage}.{lang}.txt").read_bytes()
                         self.assertEqual(saved, system.encode())
                         self.assertEqual(hashlib.sha256(saved).hexdigest(), meta["system_sha256"][stage][lang])
-                        self.assertIn(audit_definition(lang, version="v15"), system)
+                        self.assertIn(audit_definition(lang, version="v16"), system)
                         self.assertEqual(len(system.split("\n# ")), 6)
                         self.assertNotRegex(system, r'call_index|"origin"\s*:\s*null|\{[a-z_]+\}')
                         if stage == "split":
@@ -101,6 +99,32 @@ class BinaryPromptTest(unittest.TestCase):
                             self.assertIn("selected_step", system)
                             self.assertTrue(system.endswith(six_section_output(lang)))
                             self.assertNotIn("search.left", system)
+
+    def test_both_stages_keep_single_stage_rules_but_describe_only_their_visible_context(self):
+        for lang in ("en", "zh"):
+            for profile in ("full", "trace", "interaction"):
+                single = all_at_once_prompt(lang, profile=profile).split("\n# ")
+                for method in BINARY_SEARCH_METHODS:
+                    for stage in ("split", "final"):
+                        with self.subTest(lang=lang, profile=profile, method=method, stage=stage):
+                            system = binary_search_prompt(stage, lang, method=method, profile=profile)
+                            sections = system.split("\n# ")
+                            self.assertEqual(sections[3:5], single[3:5])
+                            scope = " ".join(sections[2].split("\n\n")[1].split())
+                            window = "current range" if lang == "en" else "当前区间"
+                            full = ("complete public", "entire public", "entire run") if lang == "en" else ("完整", "全程")
+                            self.assertEqual(window in scope, method == BINARY_SEARCH)
+                            self.assertEqual(any(word in scope for word in full), method == BINARY_SEARCH_FULL_CONTEXT)
+                            evidence = "Steps outside the range" if lang == "en" else "区间外的步骤可作为证据"
+                            self.assertEqual(evidence in sections[2],
+                                             stage == "split" and method == BINARY_SEARCH_FULL_CONTEXT)
+                            if stage == "final":
+                                self.assertEqual(sections[5], single[5])
+                                self.assertIn("must equal selected_step" if lang == "en" else "必须等于 selected_step",
+                                              sections[1])
+                                if profile == "interaction":
+                                    self.assertIn("Use null for event_id" if lang == "en" else "event_id 填 null",
+                                                  sections[2])
 
     def test_unknown_stage_or_method_fails_closed(self):
         with self.assertRaises(ValueError):

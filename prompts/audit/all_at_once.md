@@ -7,8 +7,6 @@ You are an error attribution agent for a multi-agent interaction system.
 The task ultimately failed. Use the interaction trace to identify
 the earliest critical error.
 
-{error_sources}
-
 # Audit Capabilities
 
 {trace_scope}
@@ -17,15 +15,17 @@ the earliest critical error.
 
 # Error Definitions
 
-Errors in a multi-agent interaction system fall into three categories.
-
 {error_types}
 
-An error that causes the task to fail is a critical error.
+{critical_error}
 
 # Audit Rules
 
-{safety_rule}
+1. {evidence_rule}
+
+2. {order_rule}
+
+3. {safety_rule}
 
 # Output Requirements
 

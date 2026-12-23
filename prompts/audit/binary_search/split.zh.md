@@ -5,9 +5,7 @@
 # 审计职责（Audit Duties）
 
 已知该任务最终失败。判断当前区间的前半段或后半段中，
-哪一段更可能包含最早发生的关键性错误。
-
-{error_sources}
+哪一段更可能包含最早的关键性错误。
 
 # 审计能力（Audit Capabilities）
 
@@ -20,15 +18,17 @@ search.left 和 search.right 分别表示前半段和后半段，
 
 # 错误定义（Error Definitions）
 
-多智能体交互系统中的错误分为以下三类。
-
 {error_types}
 
-导致最终任务失败的错误称为关键性错误（Critical Error）。
+{critical_error}
 
 # 审计规则（Audit Rules）
 
-{safety_rule}
+1. {evidence_rule}
+
+2. {order_rule}
+
+3. {safety_rule}
 
 # 输出约束（Output Requirements）
 

@@ -1,0 +1,7 @@
+{
+  "full_budget": "You may use the read-only audit tools to inspect input resources and\nartifacts produced during execution. You may make at most {count} tool\ncalls in this stage.",
+  "all_at_once_step": "is the attribution step of the earliest critical error under\n  the rules above. Use a positive integer step_id.",
+  "model_removal_note": "Whole-decision repair does not change this event_id rule.",
+  "evidence_rule": "Use the task requirements to assess how the effects propagated and\nwhether later corrections worked. If there was a submission, check\nthe version and contents actually submitted. Use this evidence to\ninfer the outcome after repair. Distinguish observed facts from\ncounterfactual inferences.",
+  "order_rule": "Assess criticality before choosing the critical error with the\nearliest attribution step. Chronology or an upstream relationship\nalone does not establish causation. Event IDs within a step do not\norder decisions."
+}

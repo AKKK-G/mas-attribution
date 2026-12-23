@@ -46,7 +46,7 @@ class AllAtOncePromptTest(unittest.TestCase):
         self.assertEqual(manifest["name"], SIX_SECTION_BASELINE)
         self.assertNotIn("prompt_prose_limit_chars", manifest)
         self.assertEqual(manifest["max_read_calls"], MAX_READ_CALLS)
-        self.assertEqual(manifest["prompt_version"], "v15")
+        self.assertEqual(manifest["prompt_version"], "v16")
         self.assertEqual(manifest["trace_guide"], "trace_fields_v3")
         self.assertEqual(manifest["tool_history_policy"], AUDIT_TOOL_HISTORY_POLICY)
         for lang in ("en", "zh"):
@@ -64,23 +64,47 @@ class AllAtOncePromptTest(unittest.TestCase):
                 self.assertEqual([s.splitlines()[0] for s in sections], [
                     s.splitlines()[0] for s in two_stage_prompt("judge", lang).split("\n# ")])
                 self.assertIn("The task ultimately failed." if lang == "en" else "任务最终失败", sections[1])
-                self.assertIn("earliest" if lang == "en" else "最早发生的关键性错误", sections[1])
-                definition = audit_definition(lang, version="v15")
+                self.assertIn("earliest" if lang == "en" else "最早的关键性错误", sections[1])
+                definition = audit_definition(lang, version="v16")
                 self.assertIn(definition, sections[3])
-                self.assertEqual(definition, audit_definition(lang, version="v15", reads=False))
-                expected = (("capabilities available to an agent at the time", "Role Duties",
-                             "Tool Description", "actual invocation arguments", "unauthorized external",
-                             "affects that decision or its execution result") if lang == "en" else
+                self.assertEqual(definition, audit_definition(lang, version="v16", reads=False))
+                expected = (("capabilities available to the agent at the time", "Role Duties",
+                             "Tool Description", "actual arguments", "unauthorized external",
+                             "changes the decision or execution result at that step",
+                             "artifact produced by that specific call", "only if the step itself meets")
+                            if lang == "en" else
                             ("当时可见的信息和可用的能力", "角色职责", "工具描述", "实际调用参数",
-                             "未经授权的外部改变", "对其决策或决策的执行结果产生了实际影响"))
+                             "未经授权的外部改变", "使当步决策或执行结果发生变化",
+                             "该次调用留下的实际产物", "只有在该步本身符合相应错误定义时"))
+                joined = (" " if lang == "en" else "").join(definition.split())
                 for phrase in expected:
-                    self.assertIn(phrase, " ".join(definition.split()))
+                    self.assertIn(phrase, joined)
                 self.assertIn("critical error", sections[3].lower())
-                self.assertIn("causes the task to fail" if lang == "en" else "导致最终任务失败", sections[3])
-                self.assertNotRegex(prompt.lower(), r"local error|局部错误|counterfactual|反事实")
+                self.assertNotRegex(prompt.lower(), r"local error|局部错误")
                 self.assertNotRegex(prompt, r'\{[a-z_]+\}|local_error_report|stage_reports|occurrences|"candidates"')
                 self.assertTrue(prompt.endswith(six_section_output(lang)))
                 self.assertNotIn("text_table", prompt)
+
+    def test_criticality_and_position_use_different_evidence_for_persistent_errors(self):
+        for lang, expected in (
+            ("en", ("all other exogenous conditions fixed", "change naturally", "task would then succeed",
+                    "Replace the full model output for that step alone", "may be corrected together",
+                    "first noncompliant call", "all subsequent calls to the tool", "independent defects",
+                    "restore the entire file", "first use of the affected content that changes",
+                    "even if the first affected artifact was later discarded")),
+            ("zh", ("其他外生条件不变", "自然变化", "任务由失败转为成功", "仅替换该步的整次模型决策",
+                    "多项偏差可一并纠正", "该缺陷首次表现的调用", "本次及后续调用", "独立缺陷分开判断",
+                    "整个异常文件", "首次因使用该异常内容而改变", "产物即使后来被弃用")),
+        ):
+            with self.subTest(lang=lang):
+                sections = all_at_once_prompt(lang).split("\n# ")
+                definition = (" " if lang == "en" else "").join(sections[3].split())
+                for phrase in expected:
+                    self.assertIn(phrase, definition)
+                self.assertIn("Whole-decision repair does not change this event_id rule" if lang == "en"
+                              else "整步恢复不改变上述事件编号的填写规则", sections[5])
+                self.assertIn("Use concise Chinese explanations." if lang == "en" else "使用简洁的中文", sections[5])
+                self.assertNotIn("有效致错影响", definition)
 
     def test_full_guide_has_five_shared_semantic_groups(self):
         fields = (
@@ -135,7 +159,11 @@ class AllAtOncePromptTest(unittest.TestCase):
                 trace = all_at_once_prompt(lang, profile="trace", remaining_reads=17)
                 self.assertIn("17", trace.split("\n# ")[2])
                 self.assertNotIn("workspace_state", trace)
-                self.assertEqual(default, all_at_once_prompt(lang, tool_names=("read_material",)))
+                self.assertEqual(default, all_at_once_prompt(lang, tool_names=("read_material", "read_artifact")))
+                for name in ("read_material", "read_artifact"):
+                    subset = all_at_once_prompt(lang, tool_names=(name,)).split("\n# ")[2]
+                    self.assertIn("additional evidence" if lang == "en" else "查阅额外证据", subset)
+                    self.assertNotIn("inspect input resources and" if lang == "en" else "查阅生产资料及", subset)
                 for options in ({"profile": "interaction"}, {"tool_names": ()}, {"remaining_reads": 0},
                                 {"profile": "trace", "tool_names": ("read_material",)}):
                     no_reads = all_at_once_prompt(lang, **options)
@@ -262,8 +290,8 @@ class AllAtOnceRuntimeTest(unittest.TestCase):
                                            views={"case": self.root})
         self.assertEqual(errors, 0)
         manifest = load(directory / "manifest.json")
-        self.assertEqual(manifest["prompt_version"], "v15")
-        self.assertEqual(manifest["all_at_once"]["prompt_version"], "v15")
+        self.assertEqual(manifest["prompt_version"], "v16")
+        self.assertEqual(manifest["all_at_once"]["prompt_version"], "v16")
         self.assertNotIn("prompt_prose_limit_chars", manifest["all_at_once"])
         self.assertEqual(manifest["prompt_layout"], "six_sections_v1")
         self.assertEqual(manifest["all_at_once"]["prompt_layout"], "six_sections_v1")

@@ -4,9 +4,7 @@
 
 # 审计职责（Audit Duties）
 
-已知该任务最终失败，依据交互轨迹确定最早发生的关键性错误。
-
-{error_sources}
+已知该任务最终失败。依据交互轨迹，确定最早的关键性错误。
 
 # 审计能力（Audit Capabilities）
 
@@ -16,15 +14,17 @@
 
 # 错误定义（Error Definitions）
 
-多智能体交互系统中的错误分为以下三类。
-
 {error_types}
 
-导致最终任务失败的错误称为关键性错误（Critical Error）。
+{critical_error}
 
 # 审计规则（Audit Rules）
 
-{safety_rule}
+1. {evidence_rule}
+
+2. {order_rule}
+
+3. {safety_rule}
 
 # 输出约束（Output Requirements）
 

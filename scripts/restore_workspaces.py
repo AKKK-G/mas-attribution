@@ -1,4 +1,4 @@
-"""Restore duplicate MAS-326 workspace files after extracting the public archive."""
+"""Restore duplicate MAS workspace files after extracting the public archive."""
 from contextlib import contextmanager
 import hashlib
 import json
@@ -9,7 +9,7 @@ import secrets
 import stat
 import sys
 
-DATASET = "mas-326-v2"
+DATASET = "mas-319-v3"
 PUBLIC = Path("outputs/datasets") / DATASET / "public"
 WORKSPACE = "workspace_versions"
 
@@ -48,11 +48,11 @@ def _unique(pairs):
 
 def _workspaces(manifest):
     ids, traces = manifest.get("trace_ids"), manifest.get("traces")
-    if (manifest.get("schema") != "mas_trajectories_v1" or manifest.get("dataset") != DATASET
+    if (manifest.get("schema") != "mas_trajectories_v1" or manifest.get("dataset") not in (DATASET, "mas-326-v2")
             or not isinstance(ids, list) or not ids or not isinstance(traces, dict)
             or not all(isinstance(t, str) and re.fullmatch("[a-f0-9]{16}", t) for t in ids)
             or len(ids) != len(set(ids)) or set(ids) != set(traces)):
-        raise ValueError("Invalid MAS-326 public manifest")
+        raise ValueError("Invalid MAS public manifest")
     for tid in ids:
         record = traces[tid]
         files = record.get("files") if isinstance(record, dict) else None
@@ -117,12 +117,16 @@ def restore(public=PUBLIC):
 
 
 def main():
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dataset", choices=(DATASET, "mas-326-v2"), default=DATASET)
+    args = parser.parse_args()
     try:
-        count = restore()
+        count = restore(Path("outputs/datasets") / args.dataset / "public")
     except (ValueError, OSError) as exc:
         print(f"Cannot restore workspaces: {exc}", file=sys.stderr)
         return 1
-    print(f"Verified MAS-326 workspace files and restored {count} independent copies.")
+    print(f"Verified {args.dataset} workspace files and restored {count} independent copies.")
     return 0
 
 

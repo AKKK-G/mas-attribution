@@ -72,7 +72,7 @@ class ScoreSnapshotTest(unittest.TestCase):
         self.assertEqual(result["review_label"]["n"], 1)
 
     def test_mixed_versions_compare_each_method_to_its_own_reference_coordinate(self):
-        for version in ("v12", "v13", "v14", "v15"):
+        for version in ("v12", "v13", "v14", "v15", "v16"):
             with self.subTest(version=version):
                 self._check_mixed_versions(version)
 
@@ -201,10 +201,10 @@ class ScoreSnapshotTest(unittest.TestCase):
         for method in SEARCH:
             self.assertEqual(human[method]["all"]["origin_accuracy"], 1)
 
-    def test_binary_search_accepts_both_prompt_revisions(self):
+    def test_binary_search_accepts_all_prompt_revisions(self):
         for method, config in SEARCH.items():
             self.write_rows(self.predictions, [self._binary_row(method)])
-            for version in ("v13", "v14", "v15"):
+            for version in ("v13", "v14", "v15", "v16"):
                 with self.subTest(method=method, version=version):
                     manifest = dict(self.audit, methods=[method], trace_ids=["a"])
                     manifest[method] = dict(config, prompt_version=version)
@@ -272,7 +272,7 @@ class ScoreSnapshotTest(unittest.TestCase):
             label["origin"] = dict(old, call_index=index)
             origin = dict(layer="model", component="analyst", step=2, event_id=event_id)
             self.write_rows(directory / "predictions.jsonl", [dict(self.rows[0], origin=origin, explanation="Cause.")])
-            for version in ("v12", "v13", "v14", "v15"):
+            for version in ("v12", "v13", "v14", "v15", "v16"):
                 with self.subTest(version=version, index=index, event_id=event_id):
                     save(directory / "manifest.json", dict(self.audit, trace_ids=["a"], prompt_version=version))
                     _, result = analyze(root, "run", [label])

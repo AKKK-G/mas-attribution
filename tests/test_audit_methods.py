@@ -64,7 +64,7 @@ class AuditMethodsTest(unittest.TestCase):
         self.assertEqual(BINARY_SEARCH_POLICIES, {
             "binary_search": "window_v1", "binary_search_full_context": "full_context_v1"})
         for profile, methods, version, reads in (
-            ("full", list(BINARY_SEARCH_METHODS), "v15", MAX_READ_CALLS),
+            ("full", list(BINARY_SEARCH_METHODS), "v16", MAX_READ_CALLS),
             ("interaction", [*BINARY_SEARCH_METHODS, "step_by_step"], "v9", 0),
         ):
             with self.subTest(profile=profile), redirect_stdout(io.StringIO()):
@@ -78,9 +78,9 @@ class AuditMethodsTest(unittest.TestCase):
                 self.assertEqual(manifest["max_read_calls"], reads)
                 for method in BINARY_SEARCH_METHODS:
                     binary = manifest[method]
-                    self.assertEqual(binary["prompt_version"], "v15")
+                    self.assertEqual(binary["prompt_version"], "v16")
                     self.assertEqual(binary["prompt_layout"], "six_sections_v1")
-                    self.assertEqual(binary["prompt_baseline"], f"{method}_v15")
+                    self.assertEqual(binary["prompt_baseline"], f"{method}_v16")
                     self.assertEqual(binary["trace_guide"], "trace_fields_v3")
                     self.assertEqual(binary["report_policy"], "terminal_json_v2")
                     self.assertEqual(binary["policy"], BINARY_SEARCH_POLICIES[method])
@@ -156,7 +156,10 @@ class AuditMethodsTest(unittest.TestCase):
                     self.assertEqual(message["role"], "assistant")
                     self.assertEqual(message["content"], "EXTRA_READ_PROSE")
                 if message["role"] in ("system", "user"):
-                    self.assertNotIn("counterfactual", message["content"])
+                    # V16 discusses the intervention in prose but never supplies private labels.
+                    self.assertNotIn('"counterfactual"', message["content"])
+                    if message["role"] == "user" or method != "all_at_once":
+                        self.assertNotIn("counterfactual", message["content"])
                     self.assertNotIn("earliest_reason", message["content"])
                     self.assertNotIn("agent|harness|environment", message["content"])
         if not result.get("stopped_early"):
@@ -454,7 +457,7 @@ class AuditMethodsTest(unittest.TestCase):
         self.assertIsNone(manifest["tool_history_policy"])
         self.assertEqual(manifest["prompt_version"], "v9")
         self.assertEqual(manifest["trace_guide"], "trace_fields_v2")
-        self.assertEqual(manifest["all_at_once"]["prompt_version"], "v15")
+        self.assertEqual(manifest["all_at_once"]["prompt_version"], "v16")
         self.assertEqual(manifest["all_at_once"]["trace_guide"], "trace_fields_v3")
         self.assertEqual(manifest["prompt_layout"], "concise_v1")
         self.assertEqual(manifest["verdict_policy"], "optional_attribution_explanation_v1")

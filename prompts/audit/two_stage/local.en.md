@@ -5,12 +5,8 @@ You are a local error auditor for a multi-agent interaction system.
 # Audit Duties
 
 The task ultimately failed. Use the interaction trace to identify
-all local errors.
-
-At this stage, you do not need to determine whether the local errors
-caused the task to fail.
-
-{error_sources}
+all local errors. You do not need to assess whether they caused
+the final failure at this stage.
 
 # Audit Capabilities
 
@@ -20,13 +16,15 @@ caused the task to fail.
 
 # Error Definitions
 
-Local errors in a multi-agent interaction system fall into three categories.
-
 {error_types}
 
 # Audit Rules
 
-{safety_rule}
+1. Record a local error even if it was later corrected or its output
+   was discarded. Record occurrences of a persistent issue at different
+   positions separately.
+
+2. {safety_rule}
 
 # Output Requirements
 
@@ -56,7 +54,6 @@ FIELD REQUIREMENTS
   Combine its different manifestations, explanations and supporting evidence.
 
   Record distinct errors at the same position separately.
-  Also record errors at different positions separately.
 
   Combine environment errors arising from repeated use of the same
   abnormal input resource within one step into a single entry.
