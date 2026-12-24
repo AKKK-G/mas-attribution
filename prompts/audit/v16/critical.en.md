@@ -33,10 +33,3 @@ Scope of Error Removal and Attribution
    changes the decision or execution result.
 
 Do not correct any other errors.
-
-For a persistent tool defect or file anomaly, assess criticality by
-whether sustained repair would make the task succeed. Locate it at
-the first step with the local effect defined above. Keep that position
-even if the first affected artifact was later discarded. A step with
-no such effect does not qualify merely because intervening early
-would have prevented failure.

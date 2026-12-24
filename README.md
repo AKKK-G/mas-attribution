@@ -125,11 +125,36 @@ cp -n .env.example .env
 | --- | --- |
 | `all_at_once` | 在一个上下文中综合判断最早关键性错误 |
 | `two_stage` | 初审列出局部违规，终裁只在候选中判断因果关系与最早位置 |
+| `two_stage_step_by_step` | 逐步初审后独立终裁所有候选 |
+| `two_stage_step_by_step_early_stop` | 逐步初审，终裁完成最早肯定步骤后早停 |
 | `binary_search` | A 只看当前区间，终判只看选中的一步 |
 | `binary_search_full_context` | B 每轮和终判都看所选证据范围内的完整轨迹，只缩小候选区间 |
 | `step_by_step` | 逐步查看轨迹，读完后裁决 |
 | `step_by_step_early_stop` | 逐步查看，允许提前给出完整结论 |
 | `layer_wise` | 按模型、工具、环境分层审查，再综合裁决 |
+
+### V16 精简提示词与双阶段逐步法
+
+用以下命令在同一条轨迹上比较四种方法。运行会调用模型。加上 `--concise-prompt` 会删去逐项核对工具产物、传播路径及修复效果的操作提示，保留错误定义、修复范围、证据与中文解释要求。省略该选项使用完整提示词。精简版在运行清单和预测中标记为 `prompt_style=concise`。
+
+```sh
+./mas audit --dataset mas-319-v3 --trace 6e2d14b5fb0c400a --profile full --concise-prompt --save \
+  --methods all_at_once two_stage two_stage_step_by_step two_stage_step_by_step_early_stop
+```
+
+| 精简版系统提示词 | 中文对照 | 英文运行版 |
+| --- | --- | --- |
+| 单阶段 | [中文](prompts/audit/baselines/all_at_once_v16_concise/prompt.zh.txt) | [英文](prompts/audit/baselines/all_at_once_v16_concise/prompt.en.txt) |
+| 双阶段初审 | [中文](prompts/audit/baselines/two_stage_v16_concise/local.zh.txt) | [英文](prompts/audit/baselines/two_stage_v16_concise/local.en.txt) |
+| 双阶段终裁 | [中文](prompts/audit/baselines/two_stage_v16_concise/judge.zh.txt) | [英文](prompts/audit/baselines/two_stage_v16_concise/judge.en.txt) |
+| 逐步初审 | [中文](prompts/audit/baselines/two_stage_step_by_step_v16_concise/step_local.zh.txt) | [英文](prompts/audit/baselines/two_stage_step_by_step_v16_concise/step_local.en.txt) |
+| 逐个候选终裁 | [中文](prompts/audit/baselines/two_stage_step_by_step_v16_concise/step_critical.zh.txt) | [英文](prompts/audit/baselines/two_stage_step_by_step_v16_concise/step_critical.en.txt) |
+
+两种双阶段逐步法共用提示词。初审对每个全局决策步单独开一个上下文，只看截至该步结束的公开证据，记录当步局部错误、具体偏差和证据。完整遍历后，终裁在新上下文中每次只看一条候选和完整公开轨迹，提交 `critical`、`evidence` 和 `explanation`。初审和终裁各共享 60 次只读查阅，`interaction` 为 0 次。
+
+`two_stage_step_by_step` 审完所有候选。`two_stage_step_by_step_early_stop` 在出现肯定判断后审完同一步的全部候选，再跳过后续步骤的候选。程序按 `step` 选择最早的位置。若多条肯定判断指向同一位置，程序会合并证据。若最早一步有多个不同位置被判为关键，程序会记为弃答，不依据 `event_id` 或报告顺序任选一个位置。没有候选或没有肯定判断时也记为弃答。模型请求或格式错误单独记录。两个方法各自独立运行，不复用模型回复。
+
+### 二分查找与完整提示词
 
 在同一条公开轨迹上对比两种二分查找方法，分别保存每轮选择和终判结果。
 
@@ -141,7 +166,7 @@ cp -n .env.example .env
 
 [二分 A](prompts/audit/baselines/binary_search_v16/manifest.json) 和 [二分 B](prompts/audit/baselines/binary_search_full_context_v16/manifest.json) 的策略分别为 `window_v1` 和 `full_context_v1`。在 `predictions.jsonl` 中，`search_step_ids` 记录初始步号，`stage_reports` 逐轮保存 `left`、`right`、`half`、`read_calls`，`selected_step` 记录最终选择。
 
-V16 单阶段和双阶段终裁共用[关键性定义（中文）](prompts/audit/v16/critical.zh.md)和[英文版](prompts/audit/v16/critical.en.md)。二分 A/B 的选段和终判也使用同一判据，并保留原各自的可见范围和输出约束。逐步和分层审计沿用 V9。
+V16 单阶段和双阶段终裁共用[关键性定义（中文）](prompts/audit/v16/critical.zh.md)和[英文版](prompts/audit/v16/critical.en.md)。二分 A/B 的选段和终判也使用同一判据，并保留原各自的可见范围和输出约束。原有的 `step_by_step`、`step_by_step_early_stop` 和分层审计沿用 V9。
 
 双阶段初审识别所有局部错误。同一位置的同一错误合并证据，不同位置的表现分别记录。终裁将候选局部错误视为成立，独立核对因果关系、修复效果和实际提交内容，原样复制选中候选的四个坐标。工具错误以实际调用条件下的行为偏差为准，成功和失败均可能违约。可对照[中文局部错误定义](prompts/audit/v16/definition.zh.md)和[英文版](prompts/audit/v16/definition.en.md)。
 

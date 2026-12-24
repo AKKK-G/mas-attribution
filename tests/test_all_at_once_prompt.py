@@ -91,10 +91,10 @@ class AllAtOncePromptTest(unittest.TestCase):
                     "Replace the full model output for that step alone", "may be corrected together",
                     "first noncompliant call", "all subsequent calls to the tool", "independent defects",
                     "restore the entire file", "first use of the affected content that changes",
-                    "even if the first affected artifact was later discarded")),
+                    "Do not correct any other errors.")),
             ("zh", ("其他外生条件不变", "自然变化", "任务由失败转为成功", "仅替换该步的整次模型决策",
                     "多项偏差可一并纠正", "该缺陷首次表现的调用", "本次及后续调用", "独立缺陷分开判断",
-                    "整个异常文件", "首次因使用该异常内容而改变", "产物即使后来被弃用")),
+                    "整个异常文件", "首次因使用该异常内容而改变", "不得额外纠正其他错误。")),
         ):
             with self.subTest(lang=lang):
                 sections = all_at_once_prompt(lang).split("\n# ")
@@ -104,6 +104,7 @@ class AllAtOncePromptTest(unittest.TestCase):
                 self.assertIn("Whole-decision repair does not change this event_id rule" if lang == "en"
                               else "整步恢复不改变上述事件编号的填写规则", sections[5])
                 self.assertIn("Use concise Chinese explanations." if lang == "en" else "使用简洁的中文", sections[5])
+                self.assertTrue(definition.endswith(expected[-1]))
                 self.assertNotIn("有效致错影响", definition)
 
     def test_full_guide_has_five_shared_semantic_groups(self):

@@ -1,0 +1,22 @@
+{
+  "name": "all_at_once_v16_concise",
+  "method": "all_at_once",
+  "profile": "full",
+  "step_unit": "model_decision",
+  "tools": [
+    "read_material",
+    "read_artifact"
+  ],
+  "max_read_calls": 120,
+  "prompt_version": "v16",
+  "prompt_layout": "six_sections_v1",
+  "trace_guide": "trace_fields_v3",
+  "report_policy": "terminal_json_v2",
+  "allow_preface": true,
+  "tool_history_policy": "verbatim_content_v1",
+  "system_sha256": {
+    "zh": "f2dddafe66c4499860a0f9ca8ff2af68d57f046185096531a7212163933e7d26",
+    "en": "27d075653cb1f3d5f74be00486d512e6aea79e248495edbf72260fdd9a6e88d3"
+  },
+  "prompt_style": "concise"
+}

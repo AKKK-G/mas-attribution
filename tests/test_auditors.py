@@ -68,6 +68,7 @@ class AuditorTest(unittest.TestCase):
     def test_last_agent_includes_submission_and_uses_no_model(self):
         self.assertEqual(METHODS, ("last_agent", "full_trace", "contract", "all_at_once",
                                    "step_by_step", "step_by_step_early_stop", "layer_wise", "two_stage",
+                                   "two_stage_step_by_step", "two_stage_step_by_step_early_stop",
                                    "binary_search", "binary_search_full_context"))
         (self.root / "roles.json").unlink()
         result = predict(self.root, "last_agent", self.client)

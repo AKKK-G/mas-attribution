@@ -14,6 +14,11 @@ ALL_AT_ONCE = "all_at_once"
 EARLY_STOP = "step_by_step_early_stop"
 STEP_METHODS = ("step_by_step", EARLY_STOP)
 TWO_STAGE = "two_stage"
+TWO_STAGE_STEP = "two_stage_step_by_step"
+TWO_STAGE_STEP_EARLY = "two_stage_step_by_step_early_stop"
+TWO_STAGE_STEP_METHODS = (TWO_STAGE_STEP, TWO_STAGE_STEP_EARLY)
+TWO_STAGE_STEP_POLICY = "prefix_then_candidate_v1"
+CONCISE_METHODS = (ALL_AT_ONCE, TWO_STAGE, *TWO_STAGE_STEP_METHODS)
 BINARY_SEARCH = "binary_search"
 BINARY_SEARCH_FULL_CONTEXT = "binary_search_full_context"
 BINARY_SEARCH_POLICIES = {BINARY_SEARCH: "window_v1", BINARY_SEARCH_FULL_CONTEXT: "full_context_v1"}
@@ -28,9 +33,10 @@ TWO_STAGE_BASELINE = f"two_stage_{SIX_SECTION_PROMPT_VERSION}"
 BINARY_SEARCH_BASELINES = {name: f"{name}_{SIX_SECTION_PROMPT_VERSION}" for name in BINARY_SEARCH_METHODS}
 TWO_STAGE_PROMPT_VERSION = SIX_SECTION_PROMPT_VERSION
 TWO_STAGE_PROMPT_LAYOUT = SIX_SECTION_LAYOUT
-TERMINAL_REPORT_METHODS = (ALL_AT_ONCE, TWO_STAGE, *BINARY_SEARCH_METHODS)
+TERMINAL_REPORT_METHODS = (*CONCISE_METHODS, *BINARY_SEARCH_METHODS)
 TERMINAL_REPORT_POLICY = "terminal_json_v2"
-AUDIT_METHODS = (ALL_AT_ONCE, *STEP_METHODS, "layer_wise", TWO_STAGE, *BINARY_SEARCH_METHODS)
+AUDIT_METHODS = (ALL_AT_ONCE, *STEP_METHODS, "layer_wise", TWO_STAGE, *TWO_STAGE_STEP_METHODS,
+                 *BINARY_SEARCH_METHODS)
 LAYERS = ("agent", "harness", "environment")
 MAX_READ_CALLS = 120
 MAX_FORMAT_RETRIES = 2
@@ -186,22 +192,22 @@ def trace_guide(lang: str = "en", *, profile: str = "full", unit: str = STEP_UNI
 
 def two_stage_prompt(stage: str, lang: str = "en", *, profile: str = "full",
                      tool_names: tuple[str, ...] | None = None, remaining_reads: int | None = None,
-                     unit: str = STEP_UNIT, trace: dict | None = None) -> str:
+                     unit: str = STEP_UNIT, trace: dict | None = None, concise: bool = False) -> str:
     """Render the full system message. Only offline previews infer an initial tool menu."""
     if stage not in ("local", "judge") or lang not in ("en", "zh"):
         raise ValueError("Unknown two-stage prompt or language")
     path = _PROMPTS / TWO_STAGE / f"{stage}.{lang}.md"
-    return _six_sections(path, stage, lang, profile, tool_names, remaining_reads, unit, trace)
+    return _six_sections(path, stage, lang, profile, tool_names, remaining_reads, unit, trace, concise=concise)
 
 
 def all_at_once_prompt(lang: str = "en", *, profile: str = "full",
                        tool_names: tuple[str, ...] | None = None, remaining_reads: int | None = None,
-                       unit: str = STEP_UNIT, trace: dict | None = None) -> str:
+                       unit: str = STEP_UNIT, trace: dict | None = None, concise: bool = False) -> str:
     """Render a single attribution task with the flat error taxonomy."""
     if lang not in ("en", "zh"):
         raise ValueError("Unsupported audit language")
     path = _PROMPTS / ("all_at_once.md" if lang == "en" else "all_at_once.zh.md")
-    return _six_sections(path, ALL_AT_ONCE, lang, profile, tool_names, remaining_reads, unit, trace)
+    return _six_sections(path, ALL_AT_ONCE, lang, profile, tool_names, remaining_reads, unit, trace, concise=concise)
 
 
 def binary_search_prompt(stage: str, lang: str = "en", *, method: str = BINARY_SEARCH, profile: str = "full",
@@ -216,7 +222,8 @@ def binary_search_prompt(stage: str, lang: str = "en", *, method: str = BINARY_S
 
 
 def _six_sections(path: Path, stage: str, lang: str, profile: str, tool_names: tuple[str, ...] | None,
-                  remaining_reads: int | None, unit: str, trace: dict | None, *, search_method=None) -> str:
+                  remaining_reads: int | None, unit: str, trace: dict | None, *, search_method=None,
+                  overrides: dict | None = None, concise: bool = False) -> str:
     """Render the same definitions and rules wherever the stages have the same duties."""
     template = path.read_text(encoding="utf-8").strip()
     shared = shared_audit_text(lang, version=SIX_SECTION_PROMPT_VERSION)
@@ -258,6 +265,15 @@ def _six_sections(path: Path, stage: str, lang: str, profile: str, tool_names: t
             parts[rule] = shared[rule].replace("\n", "\n   ")
         if stage != "split":
             parts["verdict_schema"] = six_section_output(lang, judge=stage == "judge")
+    if overrides:
+        parts.update(overrides)
+    if concise:
+        variants = _SIX_SECTION_DIR / "variants"
+        if "error_types" in parts:
+            parts["error_types"] = (variants / f"definition.{lang}.md").read_text(encoding="utf-8").strip()
+        if stage != "local":
+            rules = json.loads((variants / f"shared.{lang}.json").read_text(encoding="utf-8"))
+            parts.update(rules["concise"])
     # Only named references are expanded. JSON examples and inserted text are literal.
     return re.sub(r"\{([a-z_]+)\}", lambda match: parts[match[1]], template)
 
@@ -395,7 +411,7 @@ _NEXT_OBJECT = re.compile(r'\s*\{')
 _REPORT_DECODER = json.JSONDecoder(object_pairs_hook=_unique_keys, parse_constant=_invalid_constant)
 
 
-def terminal_report(text: str, *, binary: bool = False) -> str | None:
+def terminal_report(text: str, *, binary: bool = False, stepwise: bool = False) -> str | None:
     """Extract the final report verbatim for six-section auditors.
 
     Skip quoted data as whole objects, never select a nested object or fall
@@ -418,7 +434,8 @@ def terminal_report(text: str, *, binary: bool = False) -> str | None:
             # Do not look inside broken wrappers for an apparent final object.
             snippet = _SIMPLE_SNIPPET.match(text, start.start())
             if (not snippet or re.search(r'"(?:origin|candidates)"\s*:', snippet[0])
-                    or binary and re.search(r'"half"\s*:', snippet[0])):
+                    or binary and re.search(r'"half"\s*:', snippet[0])
+                    or stepwise and re.search(r'"critical"\s*:', snippet[0])):
                 return None
             offset = snippet.end()
             continue
@@ -438,7 +455,8 @@ def terminal_report(text: str, *, binary: bool = False) -> str | None:
             if draft is not None and "origin" not in obj:
                 return None
             return text[start.start():end]
-        if "candidates" in obj or (binary and "half" in obj) or _NEXT_OBJECT.match(text, end):
+        if ("candidates" in obj or (binary and "half" in obj) or (stepwise and "critical" in obj)
+                or _NEXT_OBJECT.match(text, end)):
             return None
         if "origin" in obj:
             draft = obj

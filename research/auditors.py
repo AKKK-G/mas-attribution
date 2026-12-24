@@ -16,11 +16,12 @@ from epistemic_mas.tool_log import TERMINAL
 from .audit_arguments import parse_arguments
 from .audit_reads import ReadError
 from .audit_protocol import (ALL_AT_ONCE, AUDIT_METHODS, BINARY_SEARCH_FULL_CONTEXT, BINARY_SEARCH_METHODS,
-                             EARLY_STOP, JUDGE_READS, LAYERS,
+                             CONCISE_METHODS, EARLY_STOP, JUDGE_READS, LAYERS,
                              LEGACY_TRACE_GUIDE_VERSION, LOCAL_OUTPUT_TOKENS, LOCAL_READS,
                              LOCAL_RETRY_OUTPUT_TOKENS, MAX_FORMAT_RETRIES, MAX_LENGTH_RETRIES, MAX_READ_CALLS,
                              OUTPUT_TOKENS, RETRY_OUTPUT_TOKENS, SPECIALIST_READS, length_retry_prompt,
                              STEP_METHODS, TERMINAL_REPORT_METHODS, TWO_STAGE, TWO_STAGE_POLICY,
+                             TWO_STAGE_STEP, TWO_STAGE_STEP_METHODS,
                              all_at_once_prompt, audit_definition, binary_choice, binary_halves,
                              binary_ranges, binary_search_prompt,
                              canonical_layer, check_candidate_origin, final_output,
@@ -432,7 +433,8 @@ def _complete(client: Any, system: str, packet: dict, access: _ReadAccess, *, de
         if not calls:
             if allow_preface:
                 # A saved response without an extractable report replays as null.
-                text = terminal_report(text, binary=method in BINARY_SEARCH_METHODS) if isinstance(text, str) else None
+                text = (terminal_report(text, binary=method in BINARY_SEARCH_METHODS,
+                                        stepwise=method in TWO_STAGE_STEP_METHODS) if isinstance(text, str) else None)
             elif not isinstance(text, str) or not text.strip():
                 raise ValueError("Empty auditor response")
             try:
@@ -513,19 +515,28 @@ def _access(root: Path, profile: str, ledger: dict, limit: int, *, packet: dict 
     return _ReadAccess(root, tools, ledger, limit=limit, packet=packet or {})
 
 
-def _ask_sections(client, stage, evidence, access, *, profile, unit, decode, search_method=None):
+def _ask_sections(client, stage, evidence, access, *, profile, unit, decode, search_method=None, concise=False):
     """Send one rendered system message with the read menu for this context."""
     options = dict(profile=profile, unit=unit, trace=evidence.get("public_trace", evidence),
                    remaining_reads=access.remaining,
                    tool_names=tuple(t["function"]["name"] for t in access.tools))
+    local = stage in ("local", "step_local")
     if stage == ALL_AT_ONCE:
-        method, system = ALL_AT_ONCE, all_at_once_prompt(**options)
+        method, system = ALL_AT_ONCE, all_at_once_prompt(**options, concise=concise)
+    elif stage in ("step_local", "step_critical"):
+        from .audit_variants import stepwise_prompt
+        method, system = TWO_STAGE_STEP, stepwise_prompt(stage, **options, concise=concise)
     elif search_method is not None:
         method, system = search_method, binary_search_prompt(stage, method=search_method, **options)
     else:
-        method, system = TWO_STAGE, two_stage_prompt(stage, **options)
+        method, system = TWO_STAGE, two_stage_prompt(stage, **options, concise=concise)
     if stage == "split":
         hint = 'Submit only {"half":"left"} or {"half":"right"} for this range.'
+    elif stage == "step_critical":
+        hint = ("Use only critical (a JSON boolean), evidence (a nonempty array of facts), and explanation. "
+                "Do not select or change a position.")
+    elif stage == "step_local":
+        hint = reply_hint("local") + f" The only permitted step is {evidence['current_step']}."
     else:
         hint = reply_hint(stage)
         if stage != "local":
@@ -534,17 +545,17 @@ def _ask_sections(client, stage, evidence, access, *, profile, unit, decode, sea
             hint += f" The only permitted step is {evidence['selected_step']}."
     return _complete(client, system, evidence, access, decode=decode, hint=hint,
                      method=method,
-                     max_tokens=LOCAL_OUTPUT_TOKENS if stage == "local" else OUTPUT_TOKENS,
-                     recovery_tokens=LOCAL_RETRY_OUTPUT_TOKENS if stage == "local" else RETRY_OUTPUT_TOKENS)
+                     max_tokens=LOCAL_OUTPUT_TOKENS if local else OUTPUT_TOKENS,
+                     recovery_tokens=LOCAL_RETRY_OUTPUT_TOKENS if local else RETRY_OUTPUT_TOKENS)
 
 
-def _two_stage(root, client, packet, events, profile, remaining):
+def _two_stage(root, client, packet, events, profile, remaining, *, concise=False):
     """One local pass followed by a fresh, candidate-constrained causal review."""
     ledger = packet.get("tool_events", {})
 
     def ask(stage, evidence, access, decode):
         return _ask_sections(client, stage, evidence, access, profile=profile,
-                             unit=packet["step_unit"], decode=decode)
+                             unit=packet["step_unit"], decode=decode, concise=concise)
 
     first = _access(root, profile, ledger, min(LOCAL_READS, remaining), packet=packet)
     local = ask("local", packet, first, lambda text: local_error_report(text, events, ledger))
@@ -616,18 +627,22 @@ def _binary_search(root, client, method, steps, packet, events, profile, remaini
                 final_read_calls=len(final.observations), read_calls=initial_budget - final.remaining)
 
 
-def _run_stages(root, client, method, steps, packet, events, *, profile, legacy, unit):
+def _run_stages(root, client, method, steps, packet, events, *, profile, legacy, unit, concise=False):
     """Run independent contexts with one shared allowance. Only validated reports carry over."""
     reports = []
     remaining = MAX_READ_CALLS if profile != "interaction" else 0
     if method in BINARY_SEARCH_METHODS:
         return _binary_search(root, client, method, steps, packet, events, profile, remaining, legacy)
+    if method in TWO_STAGE_STEP_METHODS:
+        from .stepwise import run_stepwise
+        return run_stepwise(root, client, method, steps, packet, events, profile=profile, legacy=legacy,
+                            unit=unit, concise=concise)
     if method == TWO_STAGE:
-        return _two_stage(root, client, packet, events, profile, remaining)
+        return _two_stage(root, client, packet, events, profile, remaining, concise=concise)
     if method == ALL_AT_ONCE:
         ledger = packet.get("tool_events", {})
         access = _access(root, profile, ledger, remaining, packet=packet)
-        verdict = _ask_sections(client, ALL_AT_ONCE, packet, access, profile=profile, unit=unit,
+        verdict = _ask_sections(client, ALL_AT_ONCE, packet, access, profile=profile, unit=unit, concise=concise,
                                 decode=lambda text: _decode(text, events, ledger=ledger))
         reads = len(access.observations)
         return dict(verdict, stage_reports=[], final_read_calls=reads, read_calls=reads)
@@ -698,10 +713,13 @@ def _run_stages(root, client, method, steps, packet, events, *, profile, legacy,
     return finish(result, reads)
 
 
-def predict(audit_dir: Path, method: str, client=None, *, legacy=None, profile: str = "full") -> dict:
+def predict(audit_dir: Path, method: str, client=None, *, legacy=None, profile: str = "full",
+            concise: bool = False) -> dict:
     """Predict one origin or abstain. Invalid inputs and model failures raise, never score as abstentions."""
     if method not in METHODS:
         raise ValueError(f"Unknown audit method {method!r}")
+    if concise and method not in CONCISE_METHODS:
+        raise ValueError(f"--concise-prompt does not support {method!r}. Choose from {', '.join(CONCISE_METHODS)}")
     if profile not in PROFILES:
         raise ValueError(f"Unknown audit profile {profile!r}")
     root = Path(audit_dir)
@@ -710,6 +728,8 @@ def predict(audit_dir: Path, method: str, client=None, *, legacy=None, profile: 
     trajectory = _json(root, "trajectory.json")
     unit = step_unit(trajectory)
     metadata = {"step_unit": unit, "criterion": CRITERION}
+    if concise:
+        metadata["prompt_style"] = "concise"
     if method == "last_agent":
         metadata["baseline"] = method
     steps = trajectory.get("steps")
@@ -718,8 +738,10 @@ def predict(audit_dir: Path, method: str, client=None, *, legacy=None, profile: 
             metadata.update(read_calls=0, final_read_calls=0, stage_reports=[])
         if method in BINARY_SEARCH_METHODS:
             metadata.update(selected_step=None, search_step_ids=[])
-        if method in STEP_METHODS:
+        if method in STEP_METHODS or method in TWO_STAGE_STEP_METHODS:
             metadata.update(stopped_early=False, stop_step=None, reviewed_steps=0)
+        if method in TWO_STAGE_STEP_METHODS:
+            metadata.update(critical_reports=[], abstention_reason="no_steps")
         return {**metadata, "origin": None, "evidence": [], "explanation": "没有可供审计的执行步骤。"}
     # An interaction-only auditor cannot cite a hidden internal tool invocation.
     visible = [_interaction(step) for step in public_steps(steps)] if profile == "interaction" else steps
@@ -741,7 +763,7 @@ def predict(audit_dir: Path, method: str, client=None, *, legacy=None, profile: 
     ledger = packet.get("tool_events", {})
     if method in AUDIT_METHODS:
         result = _run_stages(root, client, method, steps, packet, events,
-                             profile=profile, legacy=legacy, unit=unit)
+                             profile=profile, legacy=legacy, unit=unit, concise=concise)
     else:
         access = _access(root, profile, ledger, MAX_READ_CALLS, packet=packet)
         result = _legacy_prediction(client, method, profile, packet, events, access)

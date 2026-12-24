@@ -1,0 +1,31 @@
+{
+  "name": "two_stage_v16_concise",
+  "method": "two_stage",
+  "profile": "full",
+  "step_unit": "model_decision",
+  "tools": [
+    "read_material",
+    "read_artifact"
+  ],
+  "max_read_calls": 120,
+  "prompt_version": "v16",
+  "prompt_layout": "six_sections_v1",
+  "trace_guide": "trace_fields_v3",
+  "report_policy": "terminal_json_v2",
+  "allow_preface": true,
+  "tool_history_policy": "verbatim_content_v1",
+  "policy": "flat_events_v6",
+  "local_max_reads": 60,
+  "judge_max_reads": 60,
+  "system_sha256": {
+    "local": {
+      "zh": "c338b2f1f5df6d5e4bdebc13729b92271b36be38902c74a112591d7ee5b42a2c",
+      "en": "499e7da1b098d3c8470c84ff1ab385caabce688f49255c71f0a5928a7f954c43"
+    },
+    "judge": {
+      "zh": "589d1973a9802e7fb17c2c6da425a5418a578909df2876b043c16015f1c807db",
+      "en": "a209eec0c6eb50ded384380800b5066df0bb9f20195f9c5b7360355d2b52c77e"
+    }
+  },
+  "prompt_style": "concise"
+}

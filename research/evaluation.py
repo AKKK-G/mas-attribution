@@ -13,6 +13,7 @@ from epistemic_mas.llm_client import LLMTruncatedResponse
 from .audit_protocol import (ALL_AT_ONCE, AUDIT_METHODS, AUDIT_PROMPT_LAYOUT, AUDIT_PROMPT_VERSION,
                              AUDIT_READ_POLICY, AUDIT_TOOL_HISTORY_POLICY, AUDIT_VERDICT_POLICY,
                              BINARY_SEARCH_BASELINES, BINARY_SEARCH_METHODS, BINARY_SEARCH_POLICIES,
+                             CONCISE_METHODS,
                              JUDGE_READS, LAYERS, LEGACY_TRACE_GUIDE_VERSION, LOCAL_OUTPUT_TOKENS, LOCAL_READS,
                              LOCAL_RETRY_OUTPUT_TOKENS,
                              MAX_FORMAT_RETRIES, MAX_LENGTH_RETRIES, MAX_READ_CALLS,
@@ -20,7 +21,9 @@ from .audit_protocol import (ALL_AT_ONCE, AUDIT_METHODS, AUDIT_PROMPT_LAYOUT, AU
                              OUTPUT_LIMIT_POLICY, SIX_SECTION_BASELINE, SIX_SECTION_LAYOUT, SIX_SECTION_PROMPT_VERSION,
                              TERMINAL_REPORT_METHODS,
                              TERMINAL_REPORT_POLICY, TRACE_ENCODING, TRACE_GUIDE_VERSION, TWO_STAGE, TWO_STAGE_POLICY,
-                             TWO_STAGE_BASELINE, TWO_STAGE_PROMPT_LAYOUT, TWO_STAGE_PROMPT_VERSION, terminal_report)
+                             TWO_STAGE_BASELINE, TWO_STAGE_PROMPT_LAYOUT, TWO_STAGE_PROMPT_VERSION,
+                             TWO_STAGE_STEP, TWO_STAGE_STEP_EARLY, TWO_STAGE_STEP_METHODS, TWO_STAGE_STEP_POLICY,
+                             terminal_report)
 from .auditors import METHODS, PROFILES, _json, predict
 from .critical import CRITERION
 from .events import step_unit
@@ -28,9 +31,11 @@ from .providers import AUDIT_TIMEOUT_SECONDS, audit_deepseek
 from .storage import run_path, save
 
 
-def audit_request_budget(method: str, steps: int, read_budget: int) -> int:
+def audit_request_budget(method: str, steps: int, read_budget: int, *, candidates: int = 0) -> int:
     """Network attempts per trace and method, shared across all its stages."""
-    if method in STEP_METHODS:
+    if method in TWO_STAGE_STEP_METHODS:
+        stages = steps + candidates
+    elif method in STEP_METHODS:
         stages = steps + 1
     elif method in BINARY_SEARCH_METHODS:
         # Halving the interval takes at most ceil(log2(steps)) decisions, then one final verdict.
@@ -44,6 +49,22 @@ def audit_request_budget(method: str, steps: int, read_budget: int) -> int:
     return max(2 * read_budget, read_budget + stage_budget)
 
 
+class _StepwiseBudget:
+    """Size the second pass from the validated first pass without capping candidates per step."""
+
+    def __init__(self, auditor, client, method, steps, reads):
+        self.provider = getattr(client, "provider", None)
+        self.complete = auditor.complete
+        self.client = client
+        self.method, self.steps, self.reads = method, steps, reads
+        self.max_calls = audit_request_budget(method, steps, reads)
+
+    def reserve_candidates(self, count):
+        self.max_calls = audit_request_budget(self.method, self.steps, self.reads, candidates=count)
+        if hasattr(self.client, "max_calls"):
+            self.client.max_calls = self.max_calls
+
+
 class _RecordedClient:
     """Capture the exact audit inputs after evidence selection and lossless serialization."""
 
@@ -54,6 +75,7 @@ class _RecordedClient:
         self.profile = profile
         self.json_reports_only = method in TERMINAL_REPORT_METHODS
         self.binary = method in BINARY_SEARCH_METHODS
+        self.stepwise = method in TWO_STAGE_STEP_METHODS
         self.number = 0
 
     def _log_length(self, record: dict) -> None:
@@ -123,7 +145,8 @@ class _RecordedClient:
         text = answer.get("content")
         entry.update(status="returned", response=text if isinstance(text, str) else None)
         if self.json_reports_only and not answer.get("tool_calls"):
-            report = terminal_report(text, binary=self.binary) if isinstance(text, str) else None
+            report = (terminal_report(text, binary=self.binary, stepwise=self.stepwise)
+                      if isinstance(text, str) else None)
             entry.update(response=report, report_extracted=report is not None)
         # Pair these public calls by ID with role=tool messages in the next
         # recorded request. Never persist the provider's full assistant object.
@@ -140,7 +163,7 @@ class _RecordedClient:
 
 
 def run_audits(root, ids, methods, *, model, make_client, persist=False, legacy_tools=None,
-               profile: str = "full", views: dict[str, Path] | None = None, dataset=None):
+               profile: str = "full", views: dict[str, Path] | None = None, dataset=None, concise=False):
     if profile not in PROFILES:
         raise ValueError(f"Unknown audit profile {profile!r}")
     # Raw provider caches may include non-public assistant fields. The durable
@@ -148,15 +171,18 @@ def run_audits(root, ids, methods, *, model, make_client, persist=False, legacy_
     with tempfile.TemporaryDirectory(prefix="acl-audit-") as tmp:
         target = root / "evaluations" if persist else Path(tmp)
         directory, errors = _predict(root, ids, methods, model, make_client, target, persist, legacy_tools,
-                                     profile, views, Path(tmp) / "requests", dataset=dataset)
+                                     profile, views, Path(tmp) / "requests", dataset=dataset, concise=concise)
     return directory if persist else None, errors
 
 
-def _predict(root, ids, methods, model, make_client, target, persist, legacy_tools, profile, views, cache, *, dataset=None):
+def _predict(root, ids, methods, model, make_client, target, persist, legacy_tools, profile, views, cache, *,
+             dataset=None, concise=False):
     ids = list(dict.fromkeys(ids))
     methods = list(dict.fromkeys(methods))
     if not ids or not methods or not set(methods) <= set(METHODS):
         raise ValueError("Provide one or more traces and supported audit methods.")
+    if type(concise) is not bool or concise and not set(methods) <= set(CONCISE_METHODS):
+        raise ValueError("The concise prompt supports only " + ", ".join(CONCISE_METHODS) + ".")
     if views is None:
         views = {i: run_path(root, i) / "audit" for i in ids}
     else:
@@ -178,6 +204,8 @@ def _predict(root, ids, methods, model, make_client, target, persist, legacy_too
     directory.mkdir(mode=0o700, parents=True)
     read_budget = MAX_READ_CALLS if profile != "interaction" and set(methods) != {"last_agent"} else 0
     shared = {"report_policy": TERMINAL_REPORT_POLICY, "allow_preface": True, "trace_guide": TRACE_GUIDE_VERSION}
+    if concise:
+        shared["prompt_style"] = "concise"
     prompted = set(methods) - {"last_agent"}
     six_sections = bool(prompted) and prompted.issubset(TERMINAL_REPORT_METHODS)
     guide = TRACE_GUIDE_VERSION if six_sections else LEGACY_TRACE_GUIDE_VERSION
@@ -194,19 +222,34 @@ def _predict(root, ids, methods, model, make_client, target, persist, legacy_too
             "max_format_retries_per_stage": MAX_FORMAT_RETRIES,
         }
     source = {"dataset": dataset} if dataset is not None else {}
+    if concise:
+        source["prompt_style"] = "concise"
     if make_client is audit_deepseek and set(methods) != {"last_agent"}:
         source["timeout"] = AUDIT_TIMEOUT_SECONDS
         source.update(stream=True, stream_options={"include_usage": True})
-    two_stage = {TWO_STAGE: {**shared, "policy": TWO_STAGE_POLICY, "prompt_layout": TWO_STAGE_PROMPT_LAYOUT,
-                             "prompt_baseline": TWO_STAGE_BASELINE, "prompt_version": TWO_STAGE_PROMPT_VERSION,
-                             "local_max_reads": min(LOCAL_READS, read_budget),
-                             "judge_max_reads": min(JUDGE_READS, read_budget),
-                             "transfer_unused_reads": False,
-                             "local_output_tokens": LOCAL_OUTPUT_TOKENS, "judge_output_tokens": OUTPUT_TOKENS,
-                             "local_length_retry_tokens": LOCAL_RETRY_OUTPUT_TOKENS,
-                             "max_format_retries_per_stage": MAX_FORMAT_RETRIES}} if TWO_STAGE in methods else {}
+    two_stage = {
+        **shared, "policy": TWO_STAGE_POLICY, "prompt_layout": TWO_STAGE_PROMPT_LAYOUT,
+        "prompt_baseline": TWO_STAGE_BASELINE, "prompt_version": TWO_STAGE_PROMPT_VERSION,
+        "local_max_reads": min(LOCAL_READS, read_budget), "judge_max_reads": min(JUDGE_READS, read_budget),
+        "transfer_unused_reads": False,
+        "local_output_tokens": LOCAL_OUTPUT_TOKENS, "judge_output_tokens": OUTPUT_TOKENS,
+        "local_length_retry_tokens": LOCAL_RETRY_OUTPUT_TOKENS, "max_format_retries_per_stage": MAX_FORMAT_RETRIES,
+    }
+    if TWO_STAGE in methods:
+        layouts[TWO_STAGE] = two_stage
+    for method in TWO_STAGE_STEP_METHODS:
+        if method in methods:
+            source["step_counts"] = lengths
+            layouts[method] = {
+                **two_stage, "policy": TWO_STAGE_STEP_POLICY, "early_stop": method == TWO_STAGE_STEP_EARLY,
+                "prompt_baseline": f"{TWO_STAGE_STEP}_{TWO_STAGE_PROMPT_VERSION}",
+                "candidate_policy": TWO_STAGE_POLICY, "shared_reads_within_stage": True,
+            }
+    if concise:
+        for layout in layouts.values():
+            layout["prompt_baseline"] += "_concise"
     save(directory / "manifest.json", {"trace_ids": ids, "methods": methods, "model": model, "profile": profile,
-                                       **source, **layouts, **two_stage,
+                                       **source, **layouts,
                                        "prompt_version": SIX_SECTION_PROMPT_VERSION if six_sections else AUDIT_PROMPT_VERSION,
                                        "prompt_layout": SIX_SECTION_LAYOUT if six_sections else AUDIT_PROMPT_LAYOUT,
                                        "read_policy": AUDIT_READ_POLICY if read_budget else None,
@@ -227,7 +270,7 @@ def _predict(root, ids, methods, model, make_client, target, persist, legacy_too
             for trace_id, view in views.items():
                 row = {"trace_id": trace_id, "method": method, "profile": profile, "step_unit": unit,
                        "criterion": CRITERION}
-                client = None
+                client = auditor = None
                 try:
                     if method != "last_agent":
                         request_budget = audit_request_budget(method, lengths[trace_id], read_budget)
@@ -237,7 +280,10 @@ def _predict(root, ids, methods, model, make_client, target, persist, legacy_too
                     if persist and client is not None:
                         auditor = _RecordedClient(client, directory / "audit_calls" / method / trace_id,
                                                   profile, method=method)
-                    result = predict(view, method, auditor, legacy=(legacy_tools or {}).get(trace_id), profile=profile)
+                    if method in TWO_STAGE_STEP_METHODS and client is not None:
+                        auditor = _StepwiseBudget(auditor, client, method, lengths[trace_id], read_budget)
+                    result = predict(view, method, auditor, legacy=(legacy_tools or {}).get(trace_id),
+                                     profile=profile, concise=concise)
                     if result.get("criterion") != CRITERION:
                         raise ValueError("Auditor did not use the evaluation criterion")
                     row.update(status="answered" if result["origin"] else "abstained", **result)
@@ -247,6 +293,8 @@ def _predict(root, ids, methods, model, make_client, target, persist, legacy_too
                     errors += 1
                 if client is not None:
                     row.update(api_calls=client.call_count, usage=client.usage)
+                if isinstance(auditor, _StepwiseBudget):
+                    row["max_api_calls"] = auditor.max_calls
                 print(method, trace_id, row["status"], flush=True)
                 if not persist:
                     print(json.dumps(row, ensure_ascii=False))

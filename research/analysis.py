@@ -11,7 +11,9 @@ from epistemic_mas.tool_log import audit_tool_events
 from .annotation import check_confirmation
 from .audit_protocol import (AUDIT_VERDICT_POLICY, BINARY_SEARCH_METHODS, BINARY_SEARCH_POLICIES,
                              GROUPED_TWO_STAGE_POLICY, LAYERS, MAX_READ_CALLS, SIX_SECTION_VERSIONS,
-                             TERMINAL_REPORT_METHODS, TWO_STAGE, TWO_STAGE_POLICY, binary_halves, binary_ranges,
+                             TERMINAL_REPORT_METHODS, TWO_STAGE, TWO_STAGE_POLICY,
+                             TWO_STAGE_STEP_EARLY, TWO_STAGE_STEP_METHODS, TWO_STAGE_STEP_POLICY,
+                             binary_halves, binary_ranges,
                              canonical_layer, check_candidate_origin, flat_candidates, grouped_candidates,
                              verdict_explanation)
 from .critical import CRITERION
@@ -90,6 +92,23 @@ def _check_binary_search(entry, key, manifest):
         raise ValueError(f"Binary search did not resolve to selected_step for {key}.")
 
 
+def _check_stepwise(entry, key, manifest):
+    """Check the saved first pass against the trace length before replaying the second pass."""
+    from .stepwise import validate_stepwise
+
+    method = entry["method"]
+    config = manifest.get(method, {})
+    if (_prompt_version(manifest, method) != "v16" or config.get("policy") != TWO_STAGE_STEP_POLICY
+            or config.get("candidate_policy") != TWO_STAGE_POLICY
+            or config.get("early_stop") is not (method == TWO_STAGE_STEP_EARLY)
+            or entry.get("profile") != manifest.get("profile")):
+        raise ValueError(f"Incompatible stepwise audit policy for {key}.")
+    count = manifest.get("step_counts", {}).get(entry["trace_id"])
+    if type(count) is not int or count < 0 or entry.get("reviewed_steps") != count:
+        raise ValueError(f"Missing or mismatched local step count for {key}.")
+    validate_stepwise(entry)
+
+
 def _check_three_field_verdict(entry, key, *, manifest=None, verify_legacy_handoff=False):
     """Check imported verdicts without reopening a trace or changing their original bytes."""
     answered = entry["status"] == "answered"
@@ -99,10 +118,16 @@ def _check_three_field_verdict(entry, key, *, manifest=None, verify_legacy_hando
         raise ValueError(f"Invalid attribution evidence for {key}.")
     origin = entry.get("origin")
     method = entry.get("method")
+    if manifest and (manifest.get("prompt_style") == "concise" or entry.get("prompt_style") == "concise"):
+        if (entry.get("prompt_style") != manifest.get("prompt_style")
+                or manifest.get(method, {}).get("prompt_style") != manifest.get("prompt_style")):
+            raise ValueError(f"Inconsistent concise prompt metadata for {key}.")
     if answered and not isinstance(origin, dict):
         raise ValueError(f"Missing attribution coordinates for {key}.")
     if method in BINARY_SEARCH_METHODS:
         _check_binary_search(entry, key, manifest or {})
+    elif method in TWO_STAGE_STEP_METHODS:
+        _check_stepwise(entry, key, manifest or {})
     if not answered:
         if "origin" not in entry or origin is not None:
             raise ValueError(f"Invalid abstention for {key}.")
@@ -238,7 +263,7 @@ def analyze(root, evaluation_id, labels, *, persist=False):
             if status != "error" and entry["method"] != "last_agent":
                 fields = ("explanation", "counterfactual", "earliest_reason")
                 version = _prompt_version(manifest, entry["method"])
-                if (entry["method"] in BINARY_SEARCH_METHODS
+                if (entry["method"] in BINARY_SEARCH_METHODS or entry["method"] in TWO_STAGE_STEP_METHODS
                         or version in ("v5", "v6", "v7", "v8", "v9", "v10", "v11", *_EVENT_ID_VERSIONS)):
                     _check_three_field_verdict(entry, key, manifest=manifest, verify_legacy_handoff=True)
                     optional = manifest.get("verdict_policy") == AUDIT_VERDICT_POLICY

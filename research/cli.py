@@ -32,6 +32,8 @@ def parser():
     audit.add_argument("--methods", nargs="+", choices=METHODS, default=["last_agent"],
                        help="Default last_agent is offline. Other methods call the model.")
     audit.add_argument("--profile", choices=PROFILES, default="full")
+    audit.add_argument("--concise-prompt", action="store_true",
+                       help="Use concise V16 guidance for all_at_once, two_stage and both two_stage_step_by_step methods.")
     audit.add_argument("--model")
     audit.add_argument("--save", action="store_true", help="Keep predictions and request logs locally")
 
@@ -106,7 +108,7 @@ def main(argv=None):
         from .providers import audit_deepseek, connection
         _, errors = run_audits(OUTPUTS, list(views), args.methods,
                                model=args.model or connection().model, make_client=audit_deepseek,
-                               persist=args.save, profile=args.profile, views=views, dataset=dataset)
+                               persist=args.save, profile=args.profile, views=views, dataset=dataset, concise=args.concise_prompt)
         return 2 if errors else 0
 
 
