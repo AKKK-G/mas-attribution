@@ -87,12 +87,15 @@ class AllAtOncePromptTest(unittest.TestCase):
 
     def test_criticality_and_position_use_different_evidence_for_persistent_errors(self):
         for lang, expected in (
-            ("en", ("all other exogenous conditions fixed", "change naturally", "task would then succeed",
+            ("en", ("all other exogenous conditions fixed", "change naturally", "if and only if",
+                    "would change the task outcome from failure to success",
+                    "opportunity for subsequent recovery is insufficient to establish criticality",
                     "Replace the full model output for that step alone", "may be corrected together",
                     "first noncompliant call", "all subsequent calls to the tool", "independent defects",
                     "restore the entire file", "first use of the affected content that changes",
                     "Do not correct any other errors.")),
-            ("zh", ("其他外生条件不变", "自然变化", "任务由失败转为成功", "仅替换该步的整次模型决策",
+            ("zh", ("其他外生条件不变", "自然变化", "当且仅当", "任务结果由失败转为成功",
+                    "仅提高任务成功的可能性，或为后续补救创造机会，不足以认定该错误具有关键性。", "仅替换该步的整次模型决策",
                     "多项偏差可一并纠正", "该缺陷首次表现的调用", "本次及后续调用", "独立缺陷分开判断",
                     "整个异常文件", "首次因使用该异常内容而改变", "不得额外纠正其他错误。")),
         ):

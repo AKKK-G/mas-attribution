@@ -100,16 +100,20 @@ class BinaryPromptTest(unittest.TestCase):
                             self.assertTrue(system.endswith(six_section_output(lang)))
                             self.assertNotIn("search.left", system)
 
-    def test_both_stages_keep_single_stage_rules_but_describe_only_their_visible_context(self):
+    def test_both_stages_keep_frozen_v16_rules_and_describe_only_their_visible_context(self):
         for lang in ("en", "zh"):
             for profile in ("full", "trace", "interaction"):
+                # R3 sharpens the success test only for the three audit families under comparison.
+                original = Path(__file__).resolve().parents[1] / "prompts/audit/baselines/all_at_once_v16"
+                frozen = (original / f"prompt.{lang}.txt").read_text(encoding="utf-8").split("\n# ")
                 single = all_at_once_prompt(lang, profile=profile).split("\n# ")
                 for method in BINARY_SEARCH_METHODS:
                     for stage in ("split", "final"):
                         with self.subTest(lang=lang, profile=profile, method=method, stage=stage):
                             system = binary_search_prompt(stage, lang, method=method, profile=profile)
                             sections = system.split("\n# ")
-                            self.assertEqual(sections[3:5], single[3:5])
+                            self.assertEqual(sections[3:5], frozen[3:5])
+                            self.assertEqual(sections[4], single[4])
                             scope = " ".join(sections[2].split("\n\n")[1].split())
                             window = "current range" if lang == "en" else "当前区间"
                             full = ("complete public", "entire public", "entire run") if lang == "en" else ("完整", "全程")

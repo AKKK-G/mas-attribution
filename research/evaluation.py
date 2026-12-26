@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import time
+from copy import deepcopy
 from pathlib import Path
 from uuid import uuid4
 
@@ -18,11 +19,13 @@ from .audit_protocol import (ALL_AT_ONCE, AUDIT_METHODS, AUDIT_PROMPT_LAYOUT, AU
                              LOCAL_RETRY_OUTPUT_TOKENS,
                              MAX_FORMAT_RETRIES, MAX_LENGTH_RETRIES, MAX_READ_CALLS,
                              OUTPUT_TOKENS, RETRY_OUTPUT_TOKENS, SPECIALIST_READS, STEP_METHODS,
+                             STEP_JUDGE_READS, STEP_LOCAL_READS, STEP_MAX_READ_CALLS,
                              OUTPUT_LIMIT_POLICY, SIX_SECTION_BASELINE, SIX_SECTION_LAYOUT, SIX_SECTION_PROMPT_VERSION,
                              TERMINAL_REPORT_METHODS,
                              TERMINAL_REPORT_POLICY, TRACE_ENCODING, TRACE_GUIDE_VERSION, TWO_STAGE, TWO_STAGE_POLICY,
                              TWO_STAGE_BASELINE, TWO_STAGE_PROMPT_LAYOUT, TWO_STAGE_PROMPT_VERSION,
-                             TWO_STAGE_STEP, TWO_STAGE_STEP_EARLY, TWO_STAGE_STEP_METHODS, TWO_STAGE_STEP_POLICY,
+                             TWO_STAGE_STEP, TWO_STAGE_STEP_BASELINE, TWO_STAGE_STEP_EARLY, TWO_STAGE_STEP_METHODS,
+                             TWO_STAGE_STEP_POLICY,
                              terminal_report)
 from .auditors import METHODS, PROFILES, _json, predict
 from .critical import CRITERION
@@ -54,10 +57,25 @@ class _StepwiseBudget:
 
     def __init__(self, auditor, client, method, steps, reads):
         self.provider = getattr(client, "provider", None)
-        self.complete = auditor.complete
+        self._complete = auditor.complete
+        self.request_records = 0
+        self.early_snapshot = None
         self.client = client
         self.method, self.steps, self.reads = method, steps, reads
         self.max_calls = audit_request_budget(method, steps, reads)
+
+    def complete(self, **request):
+        self.request_records += 1
+        return self._complete(**request)
+
+    def accounting(self):
+        # The provider increments nested counters in place, including on retries.
+        return dict(api_calls=self.client.call_count, max_api_calls=self.max_calls,
+                    request_records=self.request_records, cache_hits=getattr(self.client, "cache_hits", 0),
+                    usage=deepcopy(self.client.usage))
+
+    def capture_early(self, result):
+        self.early_snapshot = dict(result, **self.accounting())
 
     def reserve_candidates(self, count):
         self.max_calls = audit_request_budget(self.method, self.steps, self.reads, candidates=count)
@@ -162,6 +180,25 @@ class _RecordedClient:
         return answer
 
 
+def _add_usage(summary, row):
+    """Count each physical run once, even if it yields multiple predictions."""
+    usage = row.get("usage") or {}
+    network = usage.get("network", {})
+    counts = {key: network.get(key, 0) for key in ("prompt_tokens", "completion_tokens", "total_tokens")}
+    calls = row.get("api_calls", 0)
+    counts.update(predictions=1, errors=int(row["status"] == "error"), api_calls=calls,
+                  cache_hits=row.get("cache_hits", 0), local_cache_tokens=usage.get("cache", {}).get("total_tokens", 0),
+                  rows_without_network_tokens=int(calls > 0 and not counts["total_tokens"]))
+    method = summary["methods"].setdefault(row["method"], {})
+    if "request_records" in row:
+        method["request_records"] = method.get("request_records", 0) + row["request_records"]
+    if "derived_from" in row:
+        method["derived_from"] = row["derived_from"]
+    for totals in ([method] if "derived_from" in row else [method, summary["actual"]]):
+        for key, value in counts.items():
+            totals[key] = totals.get(key, 0) + value
+
+
 def run_audits(root, ids, methods, *, model, make_client, persist=False, legacy_tools=None,
                profile: str = "full", views: dict[str, Path] | None = None, dataset=None, concise=False):
     if profile not in PROFILES:
@@ -183,6 +220,12 @@ def _predict(root, ids, methods, model, make_client, target, persist, legacy_too
         raise ValueError("Provide one or more traces and supported audit methods.")
     if type(concise) is not bool or concise and not set(methods) <= set(CONCISE_METHODS):
         raise ValueError("The concise prompt supports only " + ", ".join(CONCISE_METHODS) + ".")
+    # Full review subsumes the early-stop strategy, regardless of argument order.
+    executed_methods = list(methods)
+    if TWO_STAGE_STEP in methods:
+        executed_methods = [m for m in methods if m != TWO_STAGE_STEP_EARLY]
+        methods = [name for m in executed_methods
+                   for name in (TWO_STAGE_STEP_METHODS if m == TWO_STAGE_STEP else (m,))]
     if views is None:
         views = {i: run_path(root, i) / "audit" for i in ids}
     else:
@@ -202,7 +245,13 @@ def _predict(root, ids, methods, model, make_client, target, persist, legacy_too
     unit = units.pop()
     directory = target / uuid4().hex[:16]
     directory.mkdir(mode=0o700, parents=True)
-    read_budget = MAX_READ_CALLS if profile != "interaction" and set(methods) != {"last_agent"} else 0
+    # A mixed batch must keep the ordinary methods on their own read and request caps.
+    read_budgets = {
+        method: (0 if profile == "interaction" or method == "last_agent" else
+                 STEP_MAX_READ_CALLS if method in TWO_STAGE_STEP_METHODS else MAX_READ_CALLS)
+        for method in methods
+    }
+    read_budget = max(read_budgets.values())
     shared = {"report_policy": TERMINAL_REPORT_POLICY, "allow_preface": True, "trace_guide": TRACE_GUIDE_VERSION}
     if concise:
         shared["prompt_style"] = "concise"
@@ -218,7 +267,7 @@ def _predict(root, ids, methods, model, make_client, target, persist, legacy_too
         layouts[method] = {
             **shared, "policy": BINARY_SEARCH_POLICIES[method], "prompt_layout": SIX_SECTION_LAYOUT,
             "prompt_baseline": BINARY_SEARCH_BASELINES[method], "prompt_version": SIX_SECTION_PROMPT_VERSION,
-            "max_read_calls": read_budget, "transfer_unused_reads": True,
+            "max_read_calls": read_budgets[method], "transfer_unused_reads": True,
             "max_format_retries_per_stage": MAX_FORMAT_RETRIES,
         }
     source = {"dataset": dataset} if dataset is not None else {}
@@ -242,13 +291,19 @@ def _predict(root, ids, methods, model, make_client, target, persist, legacy_too
             source["step_counts"] = lengths
             layouts[method] = {
                 **two_stage, "policy": TWO_STAGE_STEP_POLICY, "early_stop": method == TWO_STAGE_STEP_EARLY,
-                "prompt_baseline": f"{TWO_STAGE_STEP}_{TWO_STAGE_PROMPT_VERSION}",
+                "prompt_baseline": TWO_STAGE_STEP_BASELINE,
+                "max_read_calls": read_budgets[method],
+                "local_max_reads": STEP_LOCAL_READS if read_budgets[method] else 0,
+                "judge_max_reads": STEP_JUDGE_READS if read_budgets[method] else 0,
                 "candidate_policy": TWO_STAGE_POLICY, "shared_reads_within_stage": True,
             }
+    if TWO_STAGE_STEP in methods:
+        layouts[TWO_STAGE_STEP_EARLY]["derived_from"] = TWO_STAGE_STEP
     if concise:
         for layout in layouts.values():
             layout["prompt_baseline"] += "_concise"
     save(directory / "manifest.json", {"trace_ids": ids, "methods": methods, "model": model, "profile": profile,
+                                       "executed_methods": executed_methods,
                                        **source, **layouts,
                                        "prompt_version": SIX_SECTION_PROMPT_VERSION if six_sections else AUDIT_PROMPT_VERSION,
                                        "prompt_layout": SIX_SECTION_LAYOUT if six_sections else AUDIT_PROMPT_LAYOUT,
@@ -261,19 +316,21 @@ def _predict(root, ids, methods, model, make_client, target, persist, legacy_too
                                        "max_length_retries_per_request": MAX_LENGTH_RETRIES,
                                        "lossless_methods": [m for m in methods if m != "last_agent"],
                                        "layer_specialist_max_reads": SPECIALIST_READS if read_budget and "layer_wise" in methods else 0,
-                                       "max_read_calls": read_budget, "step_unit": unit, "criterion": CRITERION})
+                                       "max_read_calls": read_budget, "max_read_calls_by_method": read_budgets,
+                                       "step_unit": unit, "criterion": CRITERION})
     if persist:
         print(f"Predictions  {directory}", flush=True)
     errors = 0
+    summary = {"methods": {}, "actual": {}} if set(methods).intersection(TWO_STAGE_STEP_METHODS) else None
     with (directory / "predictions.jsonl").open("x", encoding="utf-8") as log:
-        for method in methods:
+        for method in executed_methods:
             for trace_id, view in views.items():
-                row = {"trace_id": trace_id, "method": method, "profile": profile, "step_unit": unit,
-                       "criterion": CRITERION}
+                base = {"trace_id": trace_id, "profile": profile, "step_unit": unit, "criterion": CRITERION}
+                row = dict(base, method=method)
                 client = auditor = None
                 try:
                     if method != "last_agent":
-                        request_budget = audit_request_budget(method, lengths[trace_id], read_budget)
+                        request_budget = audit_request_budget(method, lengths[trace_id], read_budgets[method])
                         client = make_client(model, cache / method / trace_id, request_budget)
                         row["max_api_calls"] = request_budget
                     auditor = client
@@ -281,7 +338,7 @@ def _predict(root, ids, methods, model, make_client, target, persist, legacy_too
                         auditor = _RecordedClient(client, directory / "audit_calls" / method / trace_id,
                                                   profile, method=method)
                     if method in TWO_STAGE_STEP_METHODS and client is not None:
-                        auditor = _StepwiseBudget(auditor, client, method, lengths[trace_id], read_budget)
+                        auditor = _StepwiseBudget(auditor, client, method, lengths[trace_id], read_budgets[method])
                     result = predict(view, method, auditor, legacy=(legacy_tools or {}).get(trace_id),
                                      profile=profile, concise=concise)
                     if result.get("criterion") != CRITERION:
@@ -291,13 +348,35 @@ def _predict(root, ids, methods, model, make_client, target, persist, legacy_too
                     # Infrastructure errors and invalid outputs are not model abstentions.
                     row.update(status="error", error=f"{type(exc).__name__}: {exc}")
                     errors += 1
-                if client is not None:
-                    row.update(api_calls=client.call_count, usage=client.usage)
                 if isinstance(auditor, _StepwiseBudget):
-                    row["max_api_calls"] = auditor.max_calls
-                print(method, trace_id, row["status"], flush=True)
-                if not persist:
-                    print(json.dumps(row, ensure_ascii=False))
-                log.write(json.dumps(row, ensure_ascii=False) + "\n")
+                    row.update(auditor.accounting())
+                elif client is not None:
+                    row.update(api_calls=client.call_count, usage=client.usage)
+                    if summary is not None:
+                        row["cache_hits"] = getattr(client, "cache_hits", 0)
+                rows = [row]
+                if method == TWO_STAGE_STEP:
+                    # Without a suffix both strategies used the same requests. Errors
+                    # before the boundary also affect both, but count only once.
+                    prefix = auditor.early_snapshot if isinstance(auditor, _StepwiseBudget) else None
+                    early = row
+                    if prefix is not None:
+                        early = dict(base, **prefix, status="answered" if prefix["origin"] else "abstained")
+                        if concise:
+                            early["prompt_style"] = "concise"
+                    rows.append(dict(early, method=TWO_STAGE_STEP_EARLY, derived_from=method))
+                for prediction in rows:
+                    if summary is not None:
+                        _add_usage(summary, prediction)
+                    print(prediction["method"], trace_id, prediction["status"], flush=True)
+                    line = json.dumps(prediction, ensure_ascii=False)
+                    if not persist:
+                        print(line)
+                    log.write(line + "\n")
                 log.flush()
+    if summary is not None:
+        save(directory / "usage_summary.json", summary)
+        for name, totals in (*summary["methods"].items(), ("actual", summary["actual"])):
+            print(f"Usage  {name}  api_calls={totals['api_calls']}  total_tokens={totals['total_tokens']}"
+                  f"  local_cache_tokens={totals['local_cache_tokens']}", flush=True)
     return directory, errors

@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 
 from epistemic_mas.decision_steps import STEP_UNIT
-from .audit_protocol import _SIX_SECTION_DIR, _position_fields, _six_sections
+from .audit_protocol import STEP_JUDGE_READS, STEP_LOCAL_READS, _SIX_SECTION_DIR, _position_fields, _six_sections
 
 _VARIANTS = _SIX_SECTION_DIR / "variants"
 _STEP_STAGES = {"step_local": "local", "step_critical": "judge"}
@@ -21,9 +21,11 @@ def stepwise_prompt(stage: str, lang: str = "en", *, profile: str = "full",
         raise ValueError("Unknown audit profile")
     overrides = {"trace_scope": shared[stage][profile]}
     if stage == "step_local":
+        limit = STEP_LOCAL_READS
         overrides["position_fields"] = _position_fields(lang, "local", shared)
     else:
+        limit = STEP_JUDGE_READS
         overrides["order_rule"] = shared["step_order_rule"]
-    # Reuse the standard two-stage read caps, projected trace guide and evidence rules.
     return _six_sections(_VARIANTS / f"{stage}.{lang}.md", _STEP_STAGES[stage], lang,
-                         profile, tool_names, remaining_reads, unit, trace, overrides=overrides, concise=concise)
+                         profile, tool_names, remaining_reads, unit, trace, overrides=overrides,
+                         concise=concise, stage_limit=limit)

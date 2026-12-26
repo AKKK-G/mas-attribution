@@ -11,8 +11,9 @@ from epistemic_mas.tool_log import audit_tool_events
 from .annotation import check_confirmation
 from .audit_protocol import (AUDIT_VERDICT_POLICY, BINARY_SEARCH_METHODS, BINARY_SEARCH_POLICIES,
                              GROUPED_TWO_STAGE_POLICY, LAYERS, MAX_READ_CALLS, SIX_SECTION_VERSIONS,
+                             STEPWISE_BASELINES,
                              TERMINAL_REPORT_METHODS, TWO_STAGE, TWO_STAGE_POLICY,
-                             TWO_STAGE_STEP_EARLY, TWO_STAGE_STEP_METHODS, TWO_STAGE_STEP_POLICY,
+                             TWO_STAGE_STEP_EARLY, TWO_STAGE_STEP_METHODS,
                              binary_halves, binary_ranges,
                              canonical_layer, check_candidate_origin, flat_candidates, grouped_candidates,
                              verdict_explanation)
@@ -98,15 +99,27 @@ def _check_stepwise(entry, key, manifest):
 
     method = entry["method"]
     config = manifest.get(method, {})
-    if (_prompt_version(manifest, method) != "v16" or config.get("policy") != TWO_STAGE_STEP_POLICY
+    # Both handoffs use the same archived six-field findings and zero-based verdict indices.
+    policy = config.get("policy")
+    if (_prompt_version(manifest, method) != "v16" or not isinstance(policy, str) or policy not in STEPWISE_BASELINES
             or config.get("candidate_policy") != TWO_STAGE_POLICY
             or config.get("early_stop") is not (method == TWO_STAGE_STEP_EARLY)
             or entry.get("profile") != manifest.get("profile")):
         raise ValueError(f"Incompatible stepwise audit policy for {key}.")
+    # Older manifests may omit the snapshot name. They used 60 reads per phase.
+    suffix = "_concise" if config.get("prompt_style") == "concise" else ""
+    baselines = {name + suffix: limits for name, limits in STEPWISE_BASELINES[policy].items()}
+    baseline = config.get("prompt_baseline")
+    if "prompt_baseline" in config and (not isinstance(baseline, str) or baseline not in baselines):
+        raise ValueError(f"Stepwise prompt baseline does not match policy for {key}.")
+    limits = (0, 0) if entry.get("profile") == "interaction" else baselines.get(baseline, (60, 60))
+    for field, expected in zip(("local_max_reads", "judge_max_reads", "max_read_calls"), (*limits, sum(limits))):
+        if field in config and (type(config[field]) is not int or config[field] != expected):
+            raise ValueError(f"Invalid stepwise read budget for {key}.")
     count = manifest.get("step_counts", {}).get(entry["trace_id"])
     if type(count) is not int or count < 0 or entry.get("reviewed_steps") != count:
         raise ValueError(f"Missing or mismatched local step count for {key}.")
-    validate_stepwise(entry)
+    validate_stepwise(entry, local_limit=limits[0], judge_limit=limits[1])
 
 
 def _check_three_field_verdict(entry, key, *, manifest=None, verify_legacy_handoff=False):

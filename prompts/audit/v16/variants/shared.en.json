@@ -5,9 +5,9 @@
     "interaction": "Only task documents and inter-role messages through the current step\n(public_trace) are available. Internal calls are hidden. Use null for event_id."
   },
   "step_critical": {
-    "full": "You have access to the complete public interaction trace (public_trace)\nand one local error identified in the first stage (candidate).",
-    "trace": "You have access to the public interaction trace (public_trace) and one\nlocal error (candidate). Independent workspace snapshots are unavailable.",
-    "interaction": "You have access to task documents, inter-role messages (public_trace)\nand one local error (candidate). Internal calls are hidden."
+    "full": "You have access to the complete public interaction trace (public_trace)\nand the report of all local errors identified across all steps in the\nfirst stage (local_error_report).",
+    "trace": "You have access to the public interaction trace (public_trace) and the\nreport of all local errors identified across all steps in the first stage\n(local_error_report). Independent workspace snapshots are unavailable.",
+    "interaction": "You have access to task documents and inter-role messages (public_trace)\nand the report of all local errors identified across all steps in the\nfirst stage (local_error_report). Internal calls are hidden."
   },
   "local_step": "must equal current_step. Use a positive integer step_id.",
   "step_order_rule": "Chronology or an upstream relationship alone does not establish\n   causation. Event IDs within a step do not order decisions.",

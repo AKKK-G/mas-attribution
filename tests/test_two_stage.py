@@ -797,9 +797,9 @@ class TwoStageTest(unittest.TestCase):
         self.assertEqual(meta["trace_guide"], "trace_fields_v3")
         self.assertEqual(meta["prompt_layout"], "six_sections_v1")
         self.assertEqual(meta["all_at_once"]["prompt_version"], "v16")
-        self.assertEqual(meta["all_at_once"]["prompt_baseline"], "all_at_once_v16")
+        self.assertEqual(meta["all_at_once"]["prompt_baseline"], "all_at_once_v16_r3")
         self.assertEqual(meta["two_stage"]["prompt_version"], "v16")
-        self.assertEqual(meta["two_stage"]["prompt_baseline"], "two_stage_v16")
+        self.assertEqual(meta["two_stage"]["prompt_baseline"], "two_stage_v16_r3")
         first, local, judge = [c.kwargs["messages"] for c in client.complete.call_args_list]
         trace = json.loads(first[1]["content"])
         self.assertEqual(local[1], first[1])

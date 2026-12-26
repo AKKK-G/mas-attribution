@@ -17,7 +17,8 @@ TWO_STAGE = "two_stage"
 TWO_STAGE_STEP = "two_stage_step_by_step"
 TWO_STAGE_STEP_EARLY = "two_stage_step_by_step_early_stop"
 TWO_STAGE_STEP_METHODS = (TWO_STAGE_STEP, TWO_STAGE_STEP_EARLY)
-TWO_STAGE_STEP_POLICY = "prefix_then_candidate_v1"
+TWO_STAGE_STEP_POLICY = "prefix_then_target_v2"
+LEGACY_TWO_STAGE_STEP_POLICY = "prefix_then_candidate_v1"
 CONCISE_METHODS = (ALL_AT_ONCE, TWO_STAGE, *TWO_STAGE_STEP_METHODS)
 BINARY_SEARCH = "binary_search"
 BINARY_SEARCH_FULL_CONTEXT = "binary_search_full_context"
@@ -28,8 +29,22 @@ TWO_STAGE_POLICY = "flat_events_v6"
 SIX_SECTION_LAYOUT = "six_sections_v1"
 SIX_SECTION_PROMPT_VERSION = "v16"
 SIX_SECTION_VERSIONS = ("v13", "v14", "v15", "v16")
-SIX_SECTION_BASELINE = f"all_at_once_{SIX_SECTION_PROMPT_VERSION}"
-TWO_STAGE_BASELINE = f"two_stage_{SIX_SECTION_PROMPT_VERSION}"
+SIX_SECTION_BASELINE = f"all_at_once_{SIX_SECTION_PROMPT_VERSION}_r3"
+TWO_STAGE_BASELINE = f"two_stage_{SIX_SECTION_PROMPT_VERSION}_r3"
+# Select the temporary higher allowance only for the two stepwise V16 methods.
+# Switch to the unsuffixed R3 snapshot to restore 60 reads per pass.
+TWO_STAGE_STEP_BASELINE = "two_stage_step_by_step_v16_r3_120x2"
+STEPWISE_BASELINES = {
+    LEGACY_TWO_STAGE_STEP_POLICY: {"two_stage_step_by_step_v16": (60, 60)},
+    TWO_STAGE_STEP_POLICY: {
+        "two_stage_step_by_step_v16_r2": (60, 60),
+        "two_stage_step_by_step_v16_r2_120x2": (120, 120),
+        "two_stage_step_by_step_v16_r3": (60, 60),
+        "two_stage_step_by_step_v16_r3_120x2": (120, 120),
+    },
+}
+STEP_LOCAL_READS, STEP_JUDGE_READS = STEPWISE_BASELINES[TWO_STAGE_STEP_POLICY][TWO_STAGE_STEP_BASELINE]
+STEP_MAX_READ_CALLS = STEP_LOCAL_READS + STEP_JUDGE_READS
 BINARY_SEARCH_BASELINES = {name: f"{name}_{SIX_SECTION_PROMPT_VERSION}" for name in BINARY_SEARCH_METHODS}
 TWO_STAGE_PROMPT_VERSION = SIX_SECTION_PROMPT_VERSION
 TWO_STAGE_PROMPT_LAYOUT = SIX_SECTION_LAYOUT
@@ -223,13 +238,15 @@ def binary_search_prompt(stage: str, lang: str = "en", *, method: str = BINARY_S
 
 def _six_sections(path: Path, stage: str, lang: str, profile: str, tool_names: tuple[str, ...] | None,
                   remaining_reads: int | None, unit: str, trace: dict | None, *, search_method=None,
-                  overrides: dict | None = None, concise: bool = False) -> str:
+                  overrides: dict | None = None, concise: bool = False, stage_limit: int | None = None) -> str:
     """Render the same definitions and rules wherever the stages have the same duties."""
     template = path.read_text(encoding="utf-8").strip()
     shared = shared_audit_text(lang, version=SIX_SECTION_PROMPT_VERSION)
     if profile not in shared["scope"]:
         raise ValueError("Unknown audit profile")
     limit = {"local": LOCAL_READS, "judge": JUDGE_READS}.get(stage, MAX_READ_CALLS)
+    if stage_limit is not None:
+        limit = stage_limit
     if remaining_reads is not None:
         if type(remaining_reads) is not int or remaining_reads < 0:
             raise ValueError("Invalid audit read allowance")
@@ -260,7 +277,16 @@ def _six_sections(path: Path, stage: str, lang: str, profile: str, tool_names: t
     if stage == "local":
         parts["position_fields"] = _position_fields(lang, stage, shared)
     else:
-        parts["critical_error"] = (_SIX_SECTION_DIR / f"critical.{lang}.md").read_text(encoding="utf-8").strip()
+        if search_method is not None:
+            # Binary search retains its frozen V16 wording for both split and final.
+            parts["critical_error"] = (path.parent / f"critical.{lang}.md").read_text(encoding="utf-8").strip()
+        else:
+            # The decision rule is shared, while stepwise judges keep their own repair scopes.
+            rule = (_SIX_SECTION_DIR / f"criticality_test.{lang}.md").read_text(encoding="utf-8").strip()
+            parts["criticality_test"] = rule
+            if "{critical_error}" in template:
+                definition = (_SIX_SECTION_DIR / f"critical.{lang}.md").read_text(encoding="utf-8").strip()
+                parts["critical_error"] = definition.replace("{criticality_test}", rule)
         for rule in ("evidence_rule", "order_rule"):
             parts[rule] = shared[rule].replace("\n", "\n   ")
         if stage != "split":

@@ -1,0 +1,37 @@
+{
+  "name": "two_stage_step_by_step_v16_r3_concise",
+  "method": "two_stage_step_by_step",
+  "profile": "full",
+  "step_unit": "model_decision",
+  "tools": [
+    "read_material",
+    "read_artifact"
+  ],
+  "max_read_calls": 120,
+  "prompt_version": "v16",
+  "prompt_layout": "six_sections_v1",
+  "trace_guide": "trace_fields_v3",
+  "report_policy": "terminal_json_v2",
+  "allow_preface": true,
+  "tool_history_policy": "verbatim_content_v1",
+  "policy": "prefix_then_target_v2",
+  "local_max_reads": 60,
+  "judge_max_reads": 60,
+  "system_sha256": {
+    "step_local": {
+      "zh": "38e4368d4ffc859ac4ed435a2893d4f6d21f5dc360569e43975b392510afc48a",
+      "en": "3ea3fb8ab3e1d08334405ab8d712f4632f269daf80810524b7974587cc2def08"
+    },
+    "step_critical": {
+      "zh": "9b7736844ff3ad1cf40ff9535e82fdaef764dd5ef889f0e9f4e290c75080a492",
+      "en": "1ce8d286e32c1105c615b7d2b0438f1bedaca60ceee292d22156e9110f535f02"
+    }
+  },
+  "prompt_style": "concise",
+  "methods": [
+    "two_stage_step_by_step",
+    "two_stage_step_by_step_early_stop"
+  ],
+  "candidate_policy": "flat_events_v6",
+  "shared_reads_within_stage": true
+}

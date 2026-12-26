@@ -4,8 +4,8 @@ import json
 import unittest
 from unittest.mock import Mock
 
-from research.audit_protocol import (JUDGE_READS, LOCAL_READS, TWO_STAGE_STEP, TWO_STAGE_STEP_EARLY,
-                                     TWO_STAGE_STEP_METHODS)
+from research.audit_protocol import (STEP_JUDGE_READS, STEP_LOCAL_READS, STEP_MAX_READ_CALLS, TWO_STAGE_STEP,
+                                     TWO_STAGE_STEP_EARLY, TWO_STAGE_STEP_METHODS)
 from research.auditors import predict
 from research.stepwise import validate_stepwise
 from research.storage import load, save
@@ -67,8 +67,16 @@ class StepwiseTest(unittest.TestCase):
             self.assertEqual(body["current_step"], sid)
             self.assertEqual([s["step_id"] for s in body["public_trace"]["steps"]], list(range(1, sid + 1)))
         complete = payload(full_calls[4])["public_trace"]
-        for call, origin in zip(full_calls[5:], [MODEL, TOOL, CHANGE, LATER], strict=True):
-            self.assertEqual(payload(call), {"candidate": finding(origin), "public_trace": complete})
+        findings = [dict(candidate_id=i, **finding(origin))
+                    for i, origin in enumerate((MODEL, TOOL, CHANGE, LATER), 1)]
+        # Both policies see even the later step-3 finding when judging step 1.
+        # The target changes, but no prior verdict or stopping decision carries over.
+        for i, call in enumerate(full_calls[5:], 1):
+            self.assertEqual(payload(call), {"public_trace": complete,
+                                             "local_error_report": {"candidates": findings},
+                                             "target_candidate_id": i})
+        self.assertEqual([r["candidate_index"] for r in full["critical_reports"]], [0, 1, 2, 3])
+        self.assertEqual([r["candidate_index"] for r in early["critical_reports"]], [0, 1, 2])
 
     def test_concise_prompts_keep_evidence_handoffs_and_explanations(self):
         for method in TWO_STAGE_STEP_METHODS:
@@ -100,21 +108,38 @@ class StepwiseTest(unittest.TestCase):
                 self.assertNotIn(marker, json.dumps(call))
             self.assertEqual([t["function"]["name"] for t in call["tools"]], ["read_material"])
         self.assertFalse(json.loads(denied["messages"][-1]["content"])["ok"])
+        self.assertIn("at most 119 tool", second["messages"][0]["content"])
+        self.assertIn("at most 120 tool", judge["messages"][0]["content"])
         for call in (last, judge):
             self.assertIn("LATE_REPLY", json.dumps(call))
             self.assertIn(self.artifact, json.dumps(call))
         self.assertIn("SECOND_CHANGE", observed["messages"][-1]["content"])
 
     def test_separate_shared_read_caps_and_interaction_only(self):
-        row = self.audit(TWO_STAGE_STEP, reads(self.changed, LOCAL_READS), report(MODEL), report(TOOL),
-                         report(), report(), report(), reads(self.changed, JUDGE_READS), critical(False), critical(True))
-        self.assertEqual((row["read_calls"], row["final_read_calls"]), (LOCAL_READS + JUDGE_READS, JUDGE_READS))
+        self.assertEqual((STEP_LOCAL_READS, STEP_JUDGE_READS, STEP_MAX_READ_CALLS), (120, 120, 240))
+        row = self.audit(TWO_STAGE_STEP, reads(self.changed, STEP_LOCAL_READS), report(MODEL), report(TOOL),
+                         report(), report(), report(), reads(self.changed, STEP_JUDGE_READS),
+                         critical(False), critical(True))
+        self.assertEqual((row["read_calls"], row["final_read_calls"]), (STEP_MAX_READ_CALLS, STEP_JUDGE_READS))
         self.assertEqual([i for i, call in enumerate(self.calls) if call["tools"]], [0, 6])
+        for i in (0, 6):
+            self.assertIn("at most 120 tool", self.calls[i]["messages"][0]["content"])
+
+        # Unused first-pass reads cannot increase the second-pass cap, even in early stop mode.
+        row = self.audit(TWO_STAGE_STEP_EARLY, report(MODEL), report(TOOL), report(LATER), report(), report(),
+                         reads(self.changed, STEP_JUDGE_READS), critical(False), critical(True), concise=True)
+        self.assertEqual((row["read_calls"], row["final_read_calls"]), (STEP_JUDGE_READS, STEP_JUDGE_READS))
+        self.assertTrue(row["stopped_early"])
+        self.assertFalse(self.calls[-1]["tools"])
+
         row = self.audit(TWO_STAGE_STEP_EARLY, report(MODEL), *[report()] * 4, critical(True), profile="interaction")
         self.assertEqual((row["read_calls"], row["stopped_early"]), (0, False))
         for call in self.calls:
             self.assertFalse(call["tools"])
             self.assertNotIn("tool_events", payload(call)["public_trace"])
+        row["stage_reports"][0]["read_calls"] = row["read_calls"] = 1
+        with self.assertRaises(ValueError):
+            validate_stepwise(row)
 
     def test_equal_step_never_breaks_ties_by_event_id_or_candidate_order(self):
         other = dict(TOOL, event_id=3)
@@ -131,6 +156,12 @@ class StepwiseTest(unittest.TestCase):
         findings = [finding(TOOL, violation=v) for v in ("missing row", "missing value")]
         row = self.audit(TWO_STAGE_STEP, report(), note(candidates=findings), *[report()] * 3,
                          critical(True, "row", "A"), critical(True, "value", "B"))
+        self.assertEqual(row["stage_reports"][1]["candidates"], findings)
+        numbered = [dict(c, candidate_id=i) for i, c in enumerate(findings, 1)]
+        for i, call in enumerate(self.calls[5:], 1):
+            body = payload(call)
+            self.assertEqual(body["local_error_report"]["candidates"], numbered)
+            self.assertEqual(body["target_candidate_id"], i)
         self.assertEqual(row["origin"], TOOL)
         self.assertEqual(row["evidence"], ["row", "value"])
         self.assertEqual(row["explanation"], "A\nB")
@@ -156,6 +187,7 @@ class StepwiseTest(unittest.TestCase):
         local = [report(MODEL), *[report()] * 4]
         for invalid in (critical("false"), critical(1), critical(True, explanation=None), critical(False, ""),
                         note(critical=False, evidence=["S1"]), note(critical=False, evidence=[], explanation="x"),
+                        note(critical=True, evidence=["S1"], explanation="x", target_candidate_id=1),
                         note(critical=True, evidence=["S1"], explanation="x", origin=MODEL)):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 self.audit(TWO_STAGE_STEP, *local, invalid)
@@ -167,6 +199,8 @@ class StepwiseTest(unittest.TestCase):
                          critical(1), critical(True), provider="oneapi")
         self.assertEqual(row["origin"], TOOL)
         local, judge = self.calls[2], self.calls[-1]
+        self.assertEqual(payload(judge), payload(self.calls[-2]))
+        self.assertEqual(payload(judge)["target_candidate_id"], 1)
         self.assertIn("only permitted step is 2", local["messages"][-1]["content"])
         self.assertIn("critical", judge["messages"][-1]["content"])
         self.assertNotRegex(judge["messages"][-1]["content"], r"\borigin\b")
@@ -189,8 +223,18 @@ class StepwiseTest(unittest.TestCase):
                 validate_stepwise(dict(row, **change))
         for key, i, field, value in [("critical_reports", 0, "explanation", None),
                                       ("critical_reports", 1, "candidate_index", 0),
-                                      ("stage_reports", 2, "step", 4), ("stage_reports", 1, "read_calls", 61)]:
+                                      ("stage_reports", 2, "step", 4)]:
             altered = copy.deepcopy(row)
             altered[key][i][field] = value
             with self.assertRaises(ValueError):
+                validate_stepwise(altered)
+        # Consistent totals below 240 still fail when one stage exceeds its own cap.
+        for stage, limit in (("stage_reports", STEP_LOCAL_READS), ("critical_reports", STEP_JUDGE_READS)):
+            altered = copy.deepcopy(row)
+            altered[stage][0]["read_calls"] = limit
+            altered[stage][1]["read_calls"] = 1
+            altered["read_calls"] = limit + 1
+            if stage == "critical_reports":
+                altered["final_read_calls"] = limit + 1
+            with self.subTest(stage=stage), self.assertRaises(ValueError):
                 validate_stepwise(altered)

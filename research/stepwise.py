@@ -1,10 +1,10 @@
-"""Two independent passes: prefix-local findings, then one causal review per finding."""
+"""Collect prefix-local findings, then review one target at a time against the full report."""
 from __future__ import annotations
 
 from epistemic_mas.decision_steps import STEP_UNIT
-from .audit_protocol import (JUDGE_READS, LOCAL_READS, TWO_STAGE_STEP_EARLY, TWO_STAGE_STEP_METHODS,
+from .audit_protocol import (STEP_JUDGE_READS, STEP_LOCAL_READS, TWO_STAGE_STEP_EARLY, TWO_STAGE_STEP_METHODS,
                              flat_candidates, local_error_report, response_object, wire_report)
-from .auditors import _access, _ask_sections, _packet
+from .auditors import _access, _ask_sections, _packet, _validate_environment
 
 
 _POSITION = ("layer", "component", "step", "event_id")
@@ -70,11 +70,17 @@ def _resolve(candidates, decisions, *, early, has_steps):
                 explanation=_ABSTENTIONS[reason])
 
 
+def _judge_report(candidates):
+    """Give each finding a stable one-based ID only in the copy sent to the judge."""
+    visible = wire_report({"candidates": candidates})["candidates"]
+    return {"candidates": [dict(candidate_id=i, **c) for i, c in enumerate(visible, 1)]}
+
+
 def run_stepwise(root, client, method, steps, packet, events, *, profile, legacy, unit, concise=False):
     """Both variants finish every local review before making the first causal judgment."""
     early = method == TWO_STAGE_STEP_EARLY
-    local_remaining = 0 if profile == "interaction" else LOCAL_READS
-    judge_remaining = 0 if profile == "interaction" else JUDGE_READS
+    local_remaining = 0 if profile == "interaction" else STEP_LOCAL_READS
+    judge_remaining = 0 if profile == "interaction" else STEP_JUDGE_READS
     reports, candidates, decisions = [], [], []
     seen = {}
     for n, step in enumerate(steps, 1):
@@ -97,28 +103,45 @@ def run_stepwise(root, client, method, steps, packet, events, *, profile, legacy
     reserve = getattr(client, "reserve_candidates", None)
     if callable(reserve):
         reserve(len(candidates))
+    # Build the full report once, including later findings even for early stopping.
+    # No previous criticality decisions or read counts enter the judge's input.
+    local_error_report = _judge_report(candidates)
     # Ordering is for scheduling only. Stop after all candidates at the first
     # positive step have been reviewed, including any tied positions.
     stop_at = None
-    for i, candidate in enumerate(wire_report({"candidates": candidates})["candidates"]):
+    capture = getattr(client, "capture_early", None)
+    for i, candidate in enumerate(local_error_report["candidates"]):
         if stop_at is not None and candidate["step"] != stop_at:
-            break
+            if early:
+                break
+            if callable(capture):
+                # Freeze the complete first positive step before any suffix request.
+                # A later transport failure must not invalidate this verdict.
+                prefix = _stage_result(reports, candidates, decisions, early=True)
+                _validate_environment(root, profile, packet.get("tool_events", {}), prefix)
+                capture(prefix)
+                capture = None
         access = _access(root, profile, packet.get("tool_events", {}), judge_remaining, packet=packet)
-        request = {"public_trace": packet, "candidate": candidate}
+        request = {"public_trace": packet, "local_error_report": local_error_report,
+                   "target_candidate_id": candidate["candidate_id"]}
         decision = _ask_sections(client, "step_critical", request, access, profile=profile, unit=unit,
                                  concise=concise, decode=_critical)
         judge_remaining = access.remaining
         decisions.append(dict(decision, candidate_index=i, read_calls=len(access.observations)))
-        if early and decision["critical"]:
+        if stop_at is None and decision["critical"]:
             stop_at = candidate["step"]
 
-    result = _resolve(candidates, decisions, early=early, has_steps=bool(steps))
+    return _stage_result(reports, candidates, decisions, early=early)
+
+
+def _stage_result(reports, candidates, decisions, *, early):
+    result = _resolve(candidates, decisions, early=early, has_steps=bool(reports))
     final_reads = sum(d["read_calls"] for d in decisions)
-    return dict(result, stage_reports=reports, critical_reports=decisions, reviewed_steps=len(reports),
+    return dict(result, stage_reports=reports, critical_reports=list(decisions), reviewed_steps=len(reports),
                 final_read_calls=final_reads, read_calls=final_reads + sum(r["read_calls"] for r in reports))
 
 
-def validate_stepwise(entry):
+def validate_stepwise(entry, *, local_limit=STEP_LOCAL_READS, judge_limit=STEP_JUDGE_READS):
     """Replay a saved row without consulting private labels or the original trace."""
     reports, decisions = entry.get("stage_reports"), entry.get("critical_reports")
     if (entry.get("method") not in TWO_STAGE_STEP_METHODS
@@ -146,7 +169,7 @@ def validate_stepwise(entry):
         raise ValueError("Invalid stepwise read count.")
     local = sum(r["read_calls"] for r in reports)
     final = sum(d["read_calls"] for d in decisions)
-    if (local > LOCAL_READS or final > JUDGE_READS or entry.get("profile") == "interaction" and local + final
+    if (local > local_limit or final > judge_limit or entry.get("profile") == "interaction" and local + final
             or type(entry.get("read_calls")) is not int or entry["read_calls"] != local + final
             or type(entry.get("final_read_calls")) is not int or entry["final_read_calls"] != final):
         raise ValueError("Invalid stepwise read budget.")

@@ -768,6 +768,11 @@ def predict(audit_dir: Path, method: str, client=None, *, legacy=None, profile: 
         access = _access(root, profile, ledger, MAX_READ_CALLS, packet=packet)
         result = _legacy_prediction(client, method, profile, packet, events, access)
         result["read_calls"] = len(access.observations)
+    _validate_environment(root, profile, ledger, result)
+    return {**metadata, **result}
+
+
+def _validate_environment(root, profile, ledger, result):
     origin = result["origin"]
     if profile == "full" and origin and origin["layer"] == "environment" and ledger.get("workspaces"):
         # Validate against the authenticated ledger through the selected decision only.
@@ -777,7 +782,6 @@ def predict(audit_dir: Path, method: str, client=None, *, legacy=None, profile: 
         if boundary is None:
             raise ValueError("No observed change to the named asset by the predicted step")
         result["changed_at_step"] = boundary
-    return {**metadata, **result}
 
 
 def _legacy_prediction(client, method, profile, packet, events, access):

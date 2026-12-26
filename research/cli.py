@@ -30,7 +30,8 @@ def parser():
         cmd.add_argument("--dataset", default=DATASET, help=f"Dataset name (default: {DATASET})")
         cmd.add_argument("--trace", action="append", help="Select one trace ID. Repeat to select a subset.")
     audit.add_argument("--methods", nargs="+", choices=METHODS, default=["last_agent"],
-                       help="Default last_agent is offline. Other methods call the model.")
+                       help="Default last_agent is offline. two_stage_step_by_step also produces "
+                            "early-stop predictions from the same run.")
     audit.add_argument("--profile", choices=PROFILES, default="full")
     audit.add_argument("--concise-prompt", action="store_true",
                        help="Use concise V16 guidance for all_at_once, two_stage and both two_stage_step_by_step methods.")

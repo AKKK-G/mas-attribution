@@ -3,8 +3,9 @@ Critical Error
 Hold the task, the interaction history before the intervention and
 all other exogenous conditions fixed. Remove one error within the
 scope below and allow subsequent decisions and actions to change
-naturally in response. The error is critical if the task would then
-succeed.
+naturally in response.
+
+{criticality_test}
 
 Scope of Error Removal and Attribution
 

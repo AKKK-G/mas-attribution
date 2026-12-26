@@ -5,9 +5,9 @@
     "interaction": "你只能查看任务文档和截至当前步骤的角色间交互消息（public_trace）。\n内部调用不可见，event_id 填 null。"
   },
   "step_critical": {
-    "full": "你可以访问完整的公开交互轨迹（public_trace）\n及初审智能体识别出的一个局部错误（candidate）。",
-    "trace": "你可以访问公开交互轨迹（public_trace）及一个局部错误（candidate），\n但没有独立的工作区快照。",
-    "interaction": "你可以访问任务文档、角色间的交互消息（public_trace）及一个局部错误\n（candidate）。内部调用不可见。"
+    "full": "你可以访问完整的公开交互轨迹（public_trace）及第一阶段在各步骤\n识别出的全部局部错误（local_error_report）。",
+    "trace": "你可以访问公开交互轨迹（public_trace）及第一阶段在各步骤识别出的\n全部局部错误（local_error_report），但没有独立的工作区快照。",
+    "interaction": "你可以查看任务文档、角色间交互消息（public_trace）及第一阶段在各步骤\n识别出的全部局部错误（local_error_report）。内部调用不可见。"
   },
   "local_step": "必须等于当前决策步骤的 current_step，\n  使用正整数形式的 step_id。",
   "step_order_rule": "不得仅凭时间先后或上下游关系推断因果。\n   同一步的 event_id 不表示决策先后。",

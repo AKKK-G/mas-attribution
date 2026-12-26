@@ -135,24 +135,34 @@ cp -n .env.example .env
 
 ### V16 精简提示词与双阶段逐步法
 
-用以下命令在同一条轨迹上比较四种方法。运行会调用模型。加上 `--concise-prompt` 会删去逐项核对工具产物、传播路径及修复效果的操作提示，保留错误定义、修复范围、证据与中文解释要求。省略该选项使用完整提示词。精简版在运行清单和预测中标记为 `prompt_style=concise`。
+V16 R3 的单阶段、普通双阶段终裁和逐步双阶段终裁共用[中文关键性判据](prompts/audit/v16/criticality_test.zh.md)和[英文关键性判据](prompts/audit/v16/criticality_test.en.md)。当且仅当在规定范围内消除该错误会使任务结果由失败转为成功时，该错误才构成关键性错误。仅提高任务成功的可能性，或为后续补救创造机会，不足以认定该错误具有关键性。
+
+以下命令在同一条轨迹上运行单阶段、普通双阶段和逐步全审，同时得到逐步早停结果。运行会调用模型。加上 `--concise-prompt` 会精简错误定义和证据核对说明，保留修复范围、证据与中文解释要求。省略该选项使用完整提示词。精简版在运行清单和预测中标记为 `prompt_style=concise`。
 
 ```sh
 ./mas audit --dataset mas-319-v3 --trace 6e2d14b5fb0c400a --profile full --concise-prompt --save \
-  --methods all_at_once two_stage two_stage_step_by_step two_stage_step_by_step_early_stop
+  --methods all_at_once two_stage two_stage_step_by_step
 ```
 
 | 精简版系统提示词 | 中文对照 | 英文运行版 |
 | --- | --- | --- |
-| 单阶段 | [中文](prompts/audit/baselines/all_at_once_v16_concise/prompt.zh.txt) | [英文](prompts/audit/baselines/all_at_once_v16_concise/prompt.en.txt) |
-| 双阶段初审 | [中文](prompts/audit/baselines/two_stage_v16_concise/local.zh.txt) | [英文](prompts/audit/baselines/two_stage_v16_concise/local.en.txt) |
-| 双阶段终裁 | [中文](prompts/audit/baselines/two_stage_v16_concise/judge.zh.txt) | [英文](prompts/audit/baselines/two_stage_v16_concise/judge.en.txt) |
-| 逐步初审 | [中文](prompts/audit/baselines/two_stage_step_by_step_v16_concise/step_local.zh.txt) | [英文](prompts/audit/baselines/two_stage_step_by_step_v16_concise/step_local.en.txt) |
-| 逐个候选终裁 | [中文](prompts/audit/baselines/two_stage_step_by_step_v16_concise/step_critical.zh.txt) | [英文](prompts/audit/baselines/two_stage_step_by_step_v16_concise/step_critical.en.txt) |
+| 单阶段 | [中文](prompts/audit/baselines/all_at_once_v16_r3_concise/prompt.zh.txt) | [英文](prompts/audit/baselines/all_at_once_v16_r3_concise/prompt.en.txt) |
+| 双阶段初审 | [中文](prompts/audit/baselines/two_stage_v16_r3_concise/local.zh.txt) | [英文](prompts/audit/baselines/two_stage_v16_r3_concise/local.en.txt) |
+| 双阶段终裁 | [中文](prompts/audit/baselines/two_stage_v16_r3_concise/judge.zh.txt) | [英文](prompts/audit/baselines/two_stage_v16_r3_concise/judge.en.txt) |
+| 逐步初审 | [中文](prompts/audit/baselines/two_stage_step_by_step_v16_r3_120x2_concise/step_local.zh.txt) | [英文](prompts/audit/baselines/two_stage_step_by_step_v16_r3_120x2_concise/step_local.en.txt) |
+| 逐个候选终裁 | [中文](prompts/audit/baselines/two_stage_step_by_step_v16_r3_120x2_concise/step_critical.zh.txt) | [英文](prompts/audit/baselines/two_stage_step_by_step_v16_r3_120x2_concise/step_critical.en.txt) |
 
-两种双阶段逐步法共用提示词。初审对每个全局决策步单独开一个上下文，只看截至该步结束的公开证据，记录当步局部错误、具体偏差和证据。完整遍历后，终裁在新上下文中每次只看一条候选和完整公开轨迹，提交 `critical`、`evidence` 和 `explanation`。初审和终裁各共享 60 次只读查阅，`interaction` 为 0 次。
+两种双阶段逐步法共用 V16 R3 提示词，运行清单中的策略为 `prefix_then_target_v2`。初审对每个全局决策步单独开一个上下文，只看截至该步结束的公开证据，分别检查当步的模型决策、工具执行与环境影响。遍历所有步骤后，每次终裁在新上下文中接收完整公开轨迹和全部初审候选，仅对 `target_candidate_id` 指定的一项提交 `critical`、`evidence` 和 `explanation`。逐步法暂时采用双倍查阅预算。全部初审步骤共享 120 次，全部终裁候选另共享 120 次，两个阶段的剩余额度不结转。`interaction` 为 0 次。
 
-`two_stage_step_by_step` 审完所有候选。`two_stage_step_by_step_early_stop` 在出现肯定判断后审完同一步的全部候选，再跳过后续步骤的候选。程序按 `step` 选择最早的位置。若多条肯定判断指向同一位置，程序会合并证据。若最早一步有多个不同位置被判为关键，程序会记为弃答，不依据 `event_id` 或报告顺序任选一个位置。没有候选或没有肯定判断时也记为弃答。模型请求或格式错误单独记录。两个方法各自独立运行，不复用模型回复。
+**一次全审生成两组结果。** 指定 `two_stage_step_by_step` 会自动生成早停结果，同时列出 `two_stage_step_by_step_early_stop` 也只跑一次全审。仅指定后者时，程序单独执行早停，避免请求后续候选。
+
+两组均完成全部初审。早停保留截至首个肯定步骤结束的所有终裁，包括该步其余候选。若没有肯定判断或该步之后没有候选，则保留全部终裁。最早肯定步内同一位置的证据合并，多个不同位置并列则弃答。无候选或无肯定判断也记为弃答，模型请求或格式错误单独记录。
+
+保存全审时，`predictions.jsonl` 为每条轨迹写入全审和早停两行，早停行的 `derived_from` 指向全审。按 `method` 和 `trace_id` 一起定位记录。用 `./mas score` 对运行目录评分可同时看到两组结果。用 `scripts.score_benchmark` 单独评分时，以 `--method` 指定其中一种。
+
+保存后，`manifest.json` 的 `executed_methods` 列出实际运行的方法。成对输出的两行共享 `audit_calls/two_stage_step_by_step/<trace_id>/` 下的全审日志。`request_records` 表示各行使用了开头多少条请求记录，包含重提和本地缓存命中。`api_calls` 统计实际网络尝试次数，含网络重试。`usage.network` 记录服务端报告的 token，`usage.cache` 单列本地缓存用量。
+
+两组结果复用同一轮判断，适合比较早停可节省的请求和 token，不能当作两次独立实验。`usage_summary.json` 的 `methods` 分别汇总各方法用量，`actual` 给出去重后的实际消耗，已包含早停使用的请求。
 
 ### 二分查找与完整提示词
 
@@ -166,15 +176,15 @@ cp -n .env.example .env
 
 [二分 A](prompts/audit/baselines/binary_search_v16/manifest.json) 和 [二分 B](prompts/audit/baselines/binary_search_full_context_v16/manifest.json) 的策略分别为 `window_v1` 和 `full_context_v1`。在 `predictions.jsonl` 中，`search_step_ids` 记录初始步号，`stage_reports` 逐轮保存 `left`、`right`、`half`、`read_calls`，`selected_step` 记录最终选择。
 
-V16 单阶段和双阶段终裁共用[关键性定义（中文）](prompts/audit/v16/critical.zh.md)和[英文版](prompts/audit/v16/critical.en.md)。二分 A/B 的选段和终判也使用同一判据，并保留原各自的可见范围和输出约束。原有的 `step_by_step`、`step_by_step_early_stop` 和分层审计沿用 V9。
+二分 A/B 的选段和终判保留原 V16 的[中文](prompts/audit/binary_search/critical.zh.md)和[英文](prompts/audit/binary_search/critical.en.md)判据。原有的 `step_by_step`、`step_by_step_early_stop` 和分层审计沿用 V9。
 
 双阶段初审识别所有局部错误。同一位置的同一错误合并证据，不同位置的表现分别记录。终裁将候选局部错误视为成立，独立核对因果关系、修复效果和实际提交内容，原样复制选中候选的四个坐标。工具错误以实际调用条件下的行为偏差为准，成功和失败均可能违约。可对照[中文局部错误定义](prompts/audit/v16/definition.zh.md)和[英文版](prompts/audit/v16/definition.en.md)。
 
 | V16 完整提示词（`full`） | 英文运行版 | 中文对照版 |
 | --- | --- | --- |
-| 整条审计 | [英文](prompts/audit/baselines/all_at_once_v16/prompt.en.txt) | [中文](prompts/audit/baselines/all_at_once_v16/prompt.zh.txt) |
-| 双阶段初审 | [英文](prompts/audit/baselines/two_stage_v16/local.en.txt) | [中文](prompts/audit/baselines/two_stage_v16/local.zh.txt) |
-| 双阶段终裁 | [英文](prompts/audit/baselines/two_stage_v16/judge.en.txt) | [中文](prompts/audit/baselines/two_stage_v16/judge.zh.txt) |
+| 整条审计 | [英文](prompts/audit/baselines/all_at_once_v16_r3/prompt.en.txt) | [中文](prompts/audit/baselines/all_at_once_v16_r3/prompt.zh.txt) |
+| 双阶段初审 | [英文](prompts/audit/baselines/two_stage_v16_r3/local.en.txt) | [中文](prompts/audit/baselines/two_stage_v16_r3/local.zh.txt) |
+| 双阶段终裁 | [英文](prompts/audit/baselines/two_stage_v16_r3/judge.en.txt) | [中文](prompts/audit/baselines/two_stage_v16_r3/judge.zh.txt) |
 | 二分 A · 选段 | [英文](prompts/audit/baselines/binary_search_v16/split.en.txt) | [中文](prompts/audit/baselines/binary_search_v16/split.zh.txt) |
 | 二分 A · 终判 | [英文](prompts/audit/baselines/binary_search_v16/final.en.txt) | [中文](prompts/audit/baselines/binary_search_v16/final.zh.txt) |
 | 二分 B · 选段 | [英文](prompts/audit/baselines/binary_search_full_context_v16/split.en.txt) | [中文](prompts/audit/baselines/binary_search_full_context_v16/split.zh.txt) |
@@ -188,7 +198,7 @@ V16 的整条审计、双阶段初审和终裁、二分终判都用 `step` 表�
 
 V16 整条审计、双阶段终裁和二分终判展示相同的归因格式，均不列出弃答格式。解析器仍接受合规的弃答，初审返回空候选数组时自动跳过终裁。自 V13 起，提示词不再要求附文限于 1,000 个字符。可以直接提交 JSON，或将说明放在末尾 JSON 对象之前。
 
-每种方法每条轨迹最多查阅 120 次，`interaction` 为 0。双阶段各 60 次，二分 A 和 B 各自的选段和终判共享 120 次。失败和重复查阅也计数。审计使用流式请求，关闭思考模式。常规单轮输出上限为 4,096 tokens，双阶段初审在截断后的纠正请求可达 8,192 tokens。具体配置见[审计协议](research/audit_protocol.py)和[模型连接](research/providers.py)。
+V16 双阶段逐步法暂时每条轨迹最多查阅 240 次，基础网络请求上限为 480 次，长轨迹可上调。其他方法最多查阅 120 次，`interaction` 为 0。普通双阶段各 60 次，二分 A 和 B 各自的选段和终判共享 120 次。失败和重复查阅也计数。审计使用流式请求，关闭思考模式。常规单轮输出上限为 4,096 tokens，双阶段初审在截断后的纠正请求可达 8,192 tokens。具体配置见[审计协议](research/audit_protocol.py)和[模型连接](research/providers.py)。
 
 ## 三角色执行
 
